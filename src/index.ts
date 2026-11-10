@@ -14,6 +14,8 @@ import { DurableObject } from "cloudflare:workers";
  */
 
 /** A Durable Object's behavior is defined in an exported Javascript class */
+
+
 export class MyDurableObject extends DurableObject<Env> {
 	/**
 	 * The constructor is invoked once upon creation of the Durable Object, i.e. the first call to
@@ -34,10 +36,11 @@ export class MyDurableObject extends DurableObject<Env> {
 	 * @returns The greeting to be sent back to the Worker
 	 */
 	async sayHello(name: string): Promise<string> {
-		return `Hello, ${name}!`;
+		return `Wow caiste aqui de parequedas, ${name}?`;
 	}
 }
 
+//WORKER server https
 export default {
 	/**
 	 * This is the standard fetch handler for a Cloudflare Worker
@@ -53,6 +56,8 @@ export default {
 		//
 		// Requests from all Workers to the Durable Object instance named "foo"
 		// will go to a single remote Durable Object instance.
+
+		//Estou a criar uma DO chamado foo
 		const stub = env.MY_DURABLE_OBJECT.getByName("foo");
 
 		// Call the `sayHello()` RPC method on the stub to invoke the method on
