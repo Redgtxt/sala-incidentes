@@ -50,21 +50,26 @@ export default {
 	 * @param ctx - The execution context of the Worker
 	 * @returns The response to be sent back to the client
 	 */
-	async fetch(request, env, ctx): Promise<Response> {
-		// Create a stub to open a communication channel with the Durable Object
-		// instance named "foo".
-		//
-		// Requests from all Workers to the Durable Object instance named "foo"
-		// will go to a single remote Durable Object instance.
+	async fetch(request, env, ctx): Promise<Response> 
+	{
 
-	
-		//Estou a criar uma DO chamado foo
-		const stub = env.ROOMS.getByName("foo");
+		//Grab the url from the request
+		const url = new URL(request.url);
+		
+		//Checks for the path and method we are using in this case we want to create a room
+		if(url.pathname === "/rooms" && request.method === 'POST')
+			{
+				//Created id
+				const id = env.ROOMS.newUniqueId();
+				//Convert to string
+				const room_id = id.toString();
+				//Joins the id and the  room to the url
+				const url_path = url.origin.concat(`/rooms/${room_id}`);
+							
+				return Response.json({id: room_id ,url: url_path },{status: 201});
+				
+			}
 
-		// Call the `sayHello()` RPC method on the stub to invoke the method on
-		// the remote Durable Object instance.
-		const greeting = await stub.sayHello("Sergio");
-
-		return new Response(greeting);
+		return new Response("Not Found",{status: 404});
 	},
 } satisfies ExportedHandler<Env>;
