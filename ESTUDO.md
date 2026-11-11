@@ -17,8 +17,12 @@
     content     TEXT    NOT NULL
     created_at  INTEGER NOT NULL
     ```
-  - 👉 **Próximo — sub-passos 2+3, na classe `Room`:** criar a tabela no constructor (`IF NOT EXISTS`); um método para gravar (autor + texto + `Date.now()`); um método para listar por ordem; apagar o `sayHello`; corrigir o comentário "once upon creation" (o constructor corre sempre que o objeto acorda). Modelo: secção 4 deste caderno.
-  - Depois — sub-passo 4: rotas no Worker (`POST`/`GET /rooms/<id>/messages`), `idFromString`, ler o corpo JSON, rejeitar texto vazio com 400.
+  - ✅ Sub-passos 2+3: na `Room`, o constructor cria a tabela (`IF NOT EXISTS`), `saveMessage` grava e `showMessageTable` devolve `[{ id, author, content, created_at }, …]` por ordem de `id`.
+  - 👉 **Próximo — sub-passo 4:** rotas no Worker (`POST`/`GET /rooms/<id>/messages`), ler o corpo JSON, rejeitar texto vazio com 400. Modelo: secção 4, "Como chamar e testar estes métodos".
+    Começar por responder a estas 3 perguntas (ficaram em aberto):
+    1. Como tirar o `<id>` de `url.pathname`? (experimentar `"/rooms/abc/messages".split("/")` na consola)
+    2. Que método do `env.ROOMS` reconstrói o ID a partir do texto do URL? (secção 3, "Formas de obter um ID")
+    3. O que acontece com `/rooms/batata/messages`, e que código HTTP devolver?
   - Depois — sub-passo 5: testar com curl (2 mensagens voltam por ordem, outra sala não as vê) e deploy.
 - Pendente: confirmar se o repo tem de ter o prefixo `cf_ai_` antes de candidatar.
 
@@ -273,6 +277,126 @@ Repara:
 - `.toArray()` transforma o resultado numa lista de objetos.
 - O `CREATE TABLE` no construtor é seguro porque tem `IF NOT EXISTS`.
 
+### Quem é quem em `this.ctx.storage.sql.exec(...)`
+
+```
+this.ctx      → o "estado" do objeto (DurableObjectState): id, storage, …
+   .storage   → o armazenamento persistente do objeto
+      .sql    → a base SQLite desse objeto
+         .exec("…", ?, ?)  → corre SQL e devolve um cursor
+            .toArray()     → todas as linhas numa lista
+            .one()         → exatamente uma linha (erro se houver 0 ou mais de 1)
+```
+
+Se saltares um nível (ex.: `this.ctx.sql`), o TypeScript sublinha a vermelho. Se correres o código assim mesmo, rebenta com `Cannot read properties of undefined (reading 'exec')`.
+
+### Devolver o `id`
+
+Há dois casos (exemplo do livro de visitas):
+
+**a) Ao listar:** o `SELECT` só devolve as colunas que pedes. Para vir o `id`, pede-o:
+```ts
+.exec("SELECT id, nome, texto, hora FROM entradas ORDER BY id").toArray()
+// → [{ id: 1, nome: "Ana", ... }, { id: 2, nome: "Rui", ... }]
+```
+`SELECT *` também traz tudo, mas é melhor escrever as colunas: fica claro o que sai, e uma coluna nova não começa a sair sem dares por isso.
+
+**b) Ao gravar, para saber o `id` que a base acabou de inventar:** junta `RETURNING` ao `INSERT`:
+```ts
+const { id } = this.ctx.storage.sql
+  .exec("INSERT INTO entradas (nome, texto, hora) VALUES (?, ?, ?) RETURNING id",
+        nome, texto, Date.now())
+  .one();            // o INSERT gera exatamente 1 linha → .one()
+return id;           // ex.: 3
+```
+Sem `RETURNING`, um `INSERT` não devolve linhas. Com ele, o `INSERT` "responde" como se fosse um `SELECT` da linha que acabou de criar. Também podes pedir mais colunas: `RETURNING id, hora`.
+
+Para que serve o `id`: o cliente pode pedir "dá-me o que veio **depois** do id 42" (`WHERE id > ?`), em vez de descarregar tudo outra vez.
+
+### Como chamar e testar estes métodos
+
+Não consegues chamar `assinar()` ou `listar()` diretamente do terminal: o DO **não tem URL próprio**. O caminho é sempre:
+
+```
+curl ──HTTP──► Worker (fetch) ──RPC via stub──► DO.assinar() / DO.listar()
+```
+
+Ou seja: o Worker abre uma "porta" HTTP (uma rota) e, lá dentro, usa o stub para chamar o método.
+
+**1) O Worker que expõe os métodos** (continua o exemplo do livro de visitas; binding `LIVRO` no `wrangler.jsonc`):
+
+```ts
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const site = url.searchParams.get("site") ?? "geral"; // um livro por site
+
+    const stub = env.LIVRO.getByName(site); // telecomando para o livro deste site
+
+    // POST /entradas → grava
+    if (url.pathname === "/entradas" && request.method === "POST") {
+      const { nome, texto } = await request.json<{ nome: string; texto: string }>();
+      if (!texto) return new Response("texto vazio", { status: 400 });
+      await stub.assinar(nome, texto);          // RPC: corre dentro do DO
+      return new Response("ok", { status: 201 });
+    }
+
+    // GET /entradas → lista
+    if (url.pathname === "/entradas" && request.method === "GET") {
+      const entradas = await stub.listar();     // RPC: corre dentro do DO
+      return Response.json(entradas);
+    }
+
+    return new Response("não encontrado", { status: 404 });
+  },
+};
+```
+
+**2) Arrancar localmente:**
+
+```bash
+npx wrangler dev
+```
+
+Fica à escuta em `http://localhost:8787`. O SQLite local vive em `.wrangler/state/` (podes apagar essa pasta para começar do zero).
+
+**3) Chamar com curl** (noutro terminal):
+
+```bash
+# gravar duas entradas no livro do site "blog"
+curl -X POST "http://localhost:8787/entradas?site=blog" \
+  -H "Content-Type: application/json" \
+  -d '{"nome":"Ana","texto":"Olá!"}'
+
+curl -X POST "http://localhost:8787/entradas?site=blog" \
+  -H "Content-Type: application/json" \
+  -d '{"nome":"Rui","texto":"Bom site"}'
+
+# listar → as duas, por ordem
+curl "http://localhost:8787/entradas?site=blog"
+
+# outro site → lista vazia [] (outra base SQLite!)
+curl "http://localhost:8787/entradas?site=loja"
+
+# texto vazio → 400
+curl -i -X POST "http://localhost:8787/entradas?site=blog" \
+  -H "Content-Type: application/json" \
+  -d '{"nome":"Zé","texto":""}'
+```
+
+O que verificar:
+| Teste | Esperado | Prova que… |
+|---|---|---|
+| 2 POST + GET no mesmo site | `[{Ana…},{Rui…}]` por ordem | gravar e listar funcionam |
+| GET noutro site | `[]` | cada DO tem a sua base (isolamento) |
+| parar e voltar a correr `wrangler dev`, GET | as entradas continuam lá | o storage sobrevive ao "dormir" |
+| POST com texto vazio | `400` | a validação está no Worker |
+
+Dicas:
+- `-i` no curl mostra o código de resposta (201, 400…), não só o corpo.
+- Se algo rebentar, o erro aparece no terminal do `wrangler dev`, não no do curl.
+- Depois de funcionar local: `npx wrangler deploy` e repetir os mesmos curl trocando `localhost:8787` pelo URL `*.workers.dev`.
+
 ### Porque é que isto é bom
 - **Isolamento grátis**: o livro do site A nunca vê as entradas do site B, porque nem estão na mesma base.
 - **Rápido**: a base está "colada" ao objeto, sem ida à rede.
@@ -499,3 +623,28 @@ O caminho tira-se do URL completo com `new URL(...)` (ver exemplo da secção 2)
   - Regra: **o id que dá acesso tem de ser impossível de adivinhar** (aleatório e comprido). Um id **interno**, que só se usa depois de já teres passado essa porta, pode ser sequencial à vontade.
   - Exemplo fora do projeto: num hotel, o cartão da porta tem de ser impossível de copiar. Os números das gavetas *dentro* do quarto podem ser 1, 2, 3: quem lá chega já entrou.
   - Bónus do sequencial: dá a **ordem de chegada** de graça. Um id aleatório não.
+
+- **Como testo os métodos do DO (ex.: gravar/listar) se não os consigo chamar do terminal?**
+  O DO não tem URL. Crias uma rota no Worker que chama o método pelo stub, corres `npx wrangler dev` e usas `curl` contra `localhost:8787`. Passo a passo na secção 4, "Como chamar e testar estes métodos".
+
+- **Porque é que o `CREATE TABLE` no construtor precisa de `IF NOT EXISTS`?**
+  Primeiro pensei que era para não criar "uma tabela por sala". Mas isso **acontece mesmo e está certo**: cada DO tem a sua própria base, por isso cada sala tem a sua tabela `messages`.
+  A razão verdadeira é **o momento em que o construtor corre**: sempre que o objeto acorda, não só da primeira vez.
+  ```
+  1.º acordar  → CREATE TABLE messages      → cria ✅
+  dorme… acorda → CREATE TABLE messages      → 💥 "table messages already exists"
+  dorme… acorda → CREATE TABLE IF NOT EXISTS → já existe, não faz nada ✅
+  ```
+  Exemplo fora do projeto: é como um script de arranque que faz `mkdir fotos` sempre que o PC liga. Da segunda vez dá erro, porque a pasta já existe. Com `mkdir -p fotos` não dá.
+
+- **Porque é que o `id` não entra no `INSERT`?**
+  Porque é a base de dados que o inventa: numa coluna `INTEGER PRIMARY KEY`, se não lhe deres valor, o SQLite põe o seguinte.
+  Pormenor: isso já acontece **sem** `AUTOINCREMENT`. O que o `AUTOINCREMENT` acrescenta é a garantia de que um id de uma linha apagada **nunca** é reutilizado.
+  ```
+  sem AUTOINCREMENT: 1, 2, 3 → apago o 3 → próximo pode voltar a ser 3
+  com AUTOINCREMENT: 1, 2, 3 → apago o 3 → próximo é 4
+  ```
+
+- **Para "dá-me só as mensagens novas", uso `RETURNING` ou `id` no `SELECT`?**
+  `id` no `SELECT`. O `RETURNING` só informa **quem escreveu** sobre a sua própria mensagem. Quem **lê** recebe a lista, guarda o maior `id` que viu e, da próxima vez, pede `WHERE id > ?`.
+  Exemplo fora do projeto: num grupo de WhatsApp, o teu telemóvel lembra-se da última mensagem que recebeu e só pede as que vieram depois. Não interessa quem as escreveu.

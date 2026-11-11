@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
+
 /**
  * Welcome to Cloudflare Workers! This is your first Durable Objects application.
  *
@@ -17,27 +18,35 @@ import { DurableObject } from "cloudflare:workers";
 
 
 export class Room extends DurableObject<Env> {
-	/**
-	 * The constructor is invoked once upon creation of the Durable Object, i.e. the first call to
-	 * 	`DurableObjectStub::get` for a given identifier (no-op constructors can be omitted)
-	 *
-	 * @param ctx - The interface for interacting with Durable Object state
-	 * @param env - The interface to reference bindings declared in wrangler.jsonc
-	 */
-	constructor(ctx: DurableObjectState, env: Env) {
+
+	constructor(ctx: DurableObjectState, env: Env)
+	{
 		super(ctx, env);
+
+		//Creating the table
+		 this.ctx.storage.sql.exec(`
+			CREATE TABLE IF NOT EXISTS messages(
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				author TEXT NOT NULL,
+				content TEXT NOT NULL,
+				created_at INTEGER NOT NULL
+			 )
+			`);
 	}
 
-	/**
-	 * The Durable Object exposes an RPC method sayHello which will be invoked when a Durable
-	 *  Object instance receives a request from a Worker via the same method invocation on the stub
-	 *
-	 * @param name - The name provided to a Durable Object instance from a Worker
-	 * @returns The greeting to be sent back to the Worker
-	 */
-	async sayHello(name: string): Promise<string> {
-		return `Wow caiste aqui de parequedas, ${name}?`;
+	async  saveMessage(author: string,content: string)
+	{
+		this.ctx.storage.sql.exec(
+			"INSERT INTO messages (author,content,created_at)  VALUES(?,?,?)",
+			author,content,Date.now()
+		);
 	}
+
+	async showMessageTable()
+	{
+		return this.ctx.storage.sql.exec("SELECT id, author ,content ,created_at FROM messages ORDER BY id").toArray();
+	}
+
 }
 
 /*
