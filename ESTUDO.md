@@ -1,0 +1,501 @@
+# Caderno de estudo — Cloudflare Workers & Durable Objects
+
+> Caderno pessoal de estudo, feito ao longo do projeto.
+> Vai crescendo à medida que aprendes. Cada secção tem: a ideia, uma analogia, um exemplo fora do projeto e "armadilhas".
+
+## Onde ficámos
+
+**Última sessão: 2026-11-11.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
+
+- ✅ Passo 0 — setup.
+- ✅ Passo 1 — `POST /rooms` cria uma sala e devolve `{ id, url }`. Publicado em https://sala-incidentes.redgtxt.workers.dev
+- ⏳ **Passo 2 — um Durable Object por sala que guarda mensagens.**
+  - ✅ Sub-passo 1: tabela desenhada (está num comentário em `src/index.ts`):
+    ```
+    id          INTEGER PRIMARY KEY AUTOINCREMENT
+    author      TEXT    NOT NULL
+    content     TEXT    NOT NULL
+    created_at  INTEGER NOT NULL
+    ```
+  - 👉 **Próximo — sub-passos 2+3, na classe `Room`:** criar a tabela no constructor (`IF NOT EXISTS`); um método para gravar (autor + texto + `Date.now()`); um método para listar por ordem; apagar o `sayHello`; corrigir o comentário "once upon creation" (o constructor corre sempre que o objeto acorda). Modelo: secção 4 deste caderno.
+  - Depois — sub-passo 4: rotas no Worker (`POST`/`GET /rooms/<id>/messages`), `idFromString`, ler o corpo JSON, rejeitar texto vazio com 400.
+  - Depois — sub-passo 5: testar com curl (2 mensagens voltam por ordem, outra sala não as vê) e deploy.
+- Pendente: confirmar se o repo tem de ter o prefixo `cf_ai_` antes de candidatar.
+
+## Índice
+
+0. [Onde ficámos](#onde-ficámos)
+
+1. [Cloudflare — onde o código corre](#1-cloudflare--onde-o-código-corre)
+2. [Worker — o servidor sem memória](#2-worker--o-servidor-sem-memória)
+3. [Durable Object — o objeto com morada única](#3-durable-object--o-objeto-com-morada-única)
+4. [SQLite dentro do Durable Object](#4-sqlite-dentro-do-durable-object)
+5. [Wrangler — a ferramenta de comando](#5-wrangler--a-ferramenta-de-comando)
+6. [Como tudo se liga (pedido do início ao fim)](#6-como-tudo-se-liga)
+7. [Glossário rápido](#7-glossário-rápido)
+8. [Dúvidas que já tive](#8-dúvidas-que-já-tive)
+
+---
+
+## 1. Cloudflare — onde o código corre
+
+### A ideia
+Normalmente, para pôr um backend online, tu:
+1. alugas uma máquina (VPS, EC2...),
+2. instalas Node, Docker, etc.,
+3. corres `npm start` e rezas para não ir abaixo.
+
+Com a Cloudflare **não há máquina tua**. A Cloudflare tem centenas de data centers pelo mundo. Tu entregas-lhes o código e eles correm-no **no data center mais perto de quem fez o pedido**.
+
+```
+   Utilizador em Lisboa ──► data center Lisboa ──► corre o teu código
+   Utilizador em Tóquio ──► data center Tóquio ──► corre o MESMO código
+```
+
+### Analogia
+- **VPS tradicional** = tens um restaurante teu. Pagas a renda mesmo sem clientes, e se lá entrar muita gente, enche.
+- **Cloudflare Workers** = tens uma receita e uma cadeia de cozinhas no mundo inteiro que a cozinha quando alguém pede. Pagas (ou gastas quota grátis) por prato servido.
+
+Isto chama-se **serverless** ("sem servidor"). Os servidores existem, mas não são problema teu.
+
+### Produtos da Cloudflare que vais ouvir
+| Nome | Para que serve | Equivalente que já conheces |
+|---|---|---|
+| **Workers** | correr código em resposta a pedidos | um servidor Express/NestJS |
+| **Durable Objects** | estado partilhado + coordenação | um `Map` de salas em memória, mas que sobrevive |
+| **Workers AI** | chamar LLMs (ex.: Llama) | API da OpenAI |
+| KV, D1, R2 | outros armazenamentos (não vamos usar já) | Redis / Postgres / S3 |
+
+### Armadilhas
+- O plano grátis tem **limites diários** (pedidos, tempo de CPU). Os valores atuais estão sempre em `https://developers.cloudflare.com/workers/platform/limits/`. Não decores números: vai lá confirmar.
+
+---
+
+## 2. Worker — o servidor sem memória
+
+### A ideia
+Um Worker é **uma função que recebe um pedido HTTP e devolve uma resposta**. Mais nada.
+
+```ts
+export default {
+  async fetch(request, env, ctx) {
+    return new Response("olá");
+  },
+};
+```
+
+- `request` → o pedido (URL, método, headers, body). É o objeto `Request` standard da web, o mesmo do `fetch()` do browser.
+- `env` → as **ligações** (*bindings*) aos outros recursos: Durable Objects, AI, variáveis... Tudo o que declaras no `wrangler.jsonc` aparece aqui.
+- `ctx` → utilidades extra (ex.: `ctx.waitUntil()` para terminar trabalho depois de responder). Raramente precisas.
+
+### Analogia
+Pensa num **funcionário de balcão com amnésia**. Atende-te bem, mas mal sais esquece-se de ti. Se voltares, pode até ser outro funcionário (outra cópia do Worker, noutra máquina).
+
+### Exemplo (fora do projeto): um "router" simples
+Uma API de piadas:
+
+```ts
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/piada") {
+      return new Response("Porque é que o programador foi ao médico? Tinha um bug.");
+    }
+    if (url.pathname === "/hora") {
+      return Response.json({ agora: new Date().toISOString() });
+    }
+    return new Response("Não encontrado", { status: 404 });
+  },
+};
+```
+
+Comparação com o que conheces:
+| webserv / NestJS | Worker |
+|---|---|
+| fazes `listen(8080)` | não há `listen` — a Cloudflare chama o teu `fetch` |
+| o processo fica a correr dias | uma cópia pode nascer e morrer a qualquer momento |
+| `@Get('/piada')` | `if (url.pathname === "/piada")` (ou uma lib de routing) |
+
+### Porque é que "não tem memória" importa
+```ts
+let contador = 0; // ⚠️ variável global
+
+export default {
+  async fetch() {
+    contador++;
+    return new Response(`Visita nº ${contador}`);
+  },
+};
+```
+Parece funcionar no teu PC. Em produção, há **várias cópias** do Worker em vários sítios, cada uma com o seu `contador`. O utilizador A vê "5", o B vê "1". E a cópia pode ser reciclada a qualquer altura, voltando a 0.
+
+**Regra:** estado que tem de ser verdade para toda a gente **não vive no Worker**. Vive num Durable Object (ou noutro armazenamento).
+
+---
+
+## 3. Durable Object — o objeto com morada única
+
+### A ideia
+Um Durable Object (DO) é **uma instância de uma classe TypeScript** com três superpoderes:
+
+1. **Tem um ID**, e para cada ID existe **exatamente uma instância no mundo inteiro**.
+2. **Tem armazenamento próprio** (uma base SQLite só dele) que sobrevive a reinícios.
+3. **Processa uma coisa de cada vez** (single-thread), por isso não há *race conditions* entre pedidos para o mesmo objeto.
+
+### Analogia
+Imagina um prédio de **cacifos numerados** (os IDs).
+- O Worker é o porteiro: não guarda nada, só lê o número e manda-te para o cacifo certo.
+- Cada cacifo (DO) tem o seu conteúdo e **só uma pessoa mexe nele de cada vez**.
+- Dois pedidos para o cacifo 42 vão **sempre** parar ao mesmo cacifo 42, venham de Lisboa ou de Tóquio.
+
+```
+                  ┌──────────────┐
+ pedido "sala A" ─►│              │──► DO "sala A"  (estado A, SQLite A)
+ pedido "sala B" ─►│    Worker    │──► DO "sala B"  (estado B, SQLite B)
+ pedido "sala A" ─►│ (sem estado) │──► DO "sala A"  ← o MESMO de cima
+                  └──────────────┘
+```
+
+### Classe vs. instância (importante!)
+- A **classe** (`class Contador extends DurableObject`) é o molde. Declara-se uma vez no `wrangler.jsonc`.
+- As **instâncias** são criadas sob demanda, uma por ID. Podes ter milhões e não as crias explicitamente: basta pedires um ID e ela "acorda".
+
+É como `class Jogador` vs. `new Jogador("ana")`, `new Jogador("rui")`... só que a Cloudflare faz o `new` por ti e garante que nunca existem dois "ana".
+
+### Exemplo (fora do projeto): contador de likes por publicação
+
+```ts
+import { DurableObject } from "cloudflare:workers";
+
+// O MOLDE: um contador de likes
+export class Likes extends DurableObject<Env> {
+  async darLike(): Promise<number> {
+    // lê, soma 1, guarda (detalhes do SQL na secção 4)
+    let n = (await this.ctx.storage.get<number>("likes")) ?? 0;
+    n++;
+    await this.ctx.storage.put("likes", n);
+    return n;
+  }
+}
+
+// O WORKER: o porteiro
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const post = url.searchParams.get("post") ?? "geral"; // ex.: ?post=gato-fofo
+
+    const stub = env.LIKES.getByName(post); // "dá-me o cacifo deste post"
+    const total = await stub.darLike();      // chama o método como se fosse local
+    return new Response(`O post ${post} tem ${total} likes`);
+  },
+};
+```
+
+O que acontece:
+- `?post=gato-fofo` 3 vezes → 1, 2, 3 (sempre o mesmo objeto).
+- `?post=receita-bacalhau` → 1 (**outro** objeto, contagem própria).
+- 1000 pessoas a dar like ao mesmo tempo no `gato-fofo` → chega a 1000 certinho, porque o objeto processa um pedido de cada vez.
+
+### O "stub"
+`env.LIKES.getByName("gato-fofo")` **não te dá o objeto**: dá-te um **stub**, um "telecomando" para ele. Quando fazes `stub.darLike()`, a chamada viaja pela rede até onde o objeto vive, corre lá e a resposta volta. Isto chama-se **RPC** (*Remote Procedure Call*). Por isso tem sempre `await`.
+
+### Formas de obter um ID
+| Método | Comportamento | Quando usar |
+|---|---|---|
+| `getByName("x")` / `idFromName("x")` | o mesmo nome dá **sempre** o mesmo ID | quando o nome é público e não faz mal adivinhar (ex.: likes de um post) |
+| `newUniqueId()` | gera um ID **aleatório**, impossível de adivinhar | quando o acesso deve ser só para quem tem o link (ex.: documento privado partilhado) |
+| `idFromString(str)` | reconstrói um ID a partir do texto (ex.: vindo do URL) | para voltar ao objeto criado com `newUniqueId()` |
+
+Exemplo fora do projeto: num **Google Docs caseiro**, cada documento seria um DO criado com `newUniqueId()`. O ID vai no link (`/doc/8f3a...`). Quem não tem o link não consegue adivinhar o documento.
+
+### Quando um DO "dorme"
+Se ninguém fala com o objeto durante um tempo, a Cloudflare tira-o da memória. Na próxima chamada ele **acorda** (o construtor corre outra vez). Consequência:
+- variáveis normais da classe (`this.algo = ...`) **perdem-se** quando dorme;
+- o que está no **storage** (SQLite) **fica**.
+
+**Regra:** memória da classe é cache; a verdade está no storage.
+
+### Armadilhas
+- **Um objeto só para tudo é má ideia**: como é single-thread, vira gargalo. Divide por unidade natural (um por post, um por sala, um por utilizador...).
+- Mudar o nome da classe ou apagá-la depois de publicada exige uma **migração** no `wrangler.jsonc` (bloco `migrations`), porque já existem instâncias com dados guardados dessa classe.
+
+---
+
+## 4. SQLite dentro do Durable Object
+
+### A ideia
+Cada instância de DO tem **a sua própria base SQLite**, privada. Não é uma base central partilhada: são milhares de pequenas bases, uma por objeto.
+
+```
+DO "gato-fofo"       → ficheiro SQLite próprio
+DO "receita-bacalhau"→ ficheiro SQLite próprio
+```
+
+### Duas formas de usar o storage
+1. **Chave-valor** (simples): `this.ctx.storage.get("chave")` / `put("chave", valor)`. Bom para coisas pequenas, como um contador.
+2. **SQL a sério**: `this.ctx.storage.sql.exec("SELECT ...")`. Bom para listas, ordenação e filtros.
+
+### Exemplo (fora do projeto): livro de visitas de um site
+
+```ts
+export class LivroVisitas extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // corre sempre que o objeto acorda → "IF NOT EXISTS" é essencial
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS entradas (
+        id    INTEGER PRIMARY KEY AUTOINCREMENT,
+        nome  TEXT,
+        texto TEXT,
+        hora  INTEGER
+      )
+    `);
+  }
+
+  async assinar(nome: string, texto: string) {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO entradas (nome, texto, hora) VALUES (?, ?, ?)",
+      nome, texto, Date.now()
+    );
+  }
+
+  async listar() {
+    return this.ctx.storage.sql
+      .exec("SELECT nome, texto, hora FROM entradas ORDER BY id")
+      .toArray();
+  }
+}
+```
+
+Repara:
+- Os `?` são **parâmetros**: nunca concatenes texto do utilizador no SQL (SQL injection).
+- `.toArray()` transforma o resultado numa lista de objetos.
+- O `CREATE TABLE` no construtor é seguro porque tem `IF NOT EXISTS`.
+
+### Porque é que isto é bom
+- **Isolamento grátis**: o livro do site A nunca vê as entradas do site B, porque nem estão na mesma base.
+- **Rápido**: a base está "colada" ao objeto, sem ida à rede.
+
+### Armadilhas
+- No plano grátis, **só** são permitidos DOs com SQLite. No `wrangler.jsonc` isso vê-se em `"new_sqlite_classes"` dentro de `migrations`.
+- Não há `JOIN` entre objetos diferentes: cada base é uma ilha.
+
+---
+
+## 5. Wrangler — a ferramenta de comando
+
+### A ideia
+O Wrangler é a **CLI oficial** da Cloudflare. Faz para os Workers o que o `nest` CLI ou o `docker` fazem nos teus mundos.
+
+| Comando | O que faz | Analogia |
+|---|---|---|
+| `npx wrangler login` | liga o teu PC à tua conta Cloudflare | `docker login` / `gh auth login` |
+| `npx wrangler whoami` | mostra com que conta estás ligado | `git config user.name` |
+| `npx wrangler dev` (ou `npm run dev`) | corre tudo **localmente**: Worker, DOs e SQLite simulados | `npm run start:dev` |
+| `npx wrangler deploy` (ou `npm run deploy`) | publica na Cloudflare e dá-te um URL público | `git push` para produção |
+| `npx wrangler types` | gera os tipos TS (`Env`) a partir da config | gerar tipos a partir de um schema |
+
+### O ficheiro `wrangler.jsonc`
+É a configuração do projeto (JSON com comentários). Partes que importam:
+
+```jsonc
+{
+  "name": "meu-app",               // nome do Worker (aparece no URL)
+  "main": "src/index.ts",          // ficheiro de entrada
+  "compatibility_date": "...",     // "congela" o comportamento da plataforma nesta data
+  "durable_objects": {
+    "bindings": [
+      { "name": "LIKES", "class_name": "Likes" }
+      //  ↑ nome em env.LIKES   ↑ classe exportada no código
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Likes"] }
+    // histórico de alterações às classes DO (criar, renomear, apagar)
+  ]
+}
+```
+
+**Regra:** mudaste bindings no `wrangler.jsonc`? Corre `npx wrangler types` para o TypeScript saber que `env.LIKES` existe.
+
+### O ficheiro `worker-configuration.d.ts`
+É **gerado** pelo `wrangler types`. Não se edita à mão. É o que faz `env.MY_DURABLE_OBJECT` ter autocomplete.
+
+---
+
+## 6. Como tudo se liga
+
+Percurso completo de um pedido, usando o exemplo dos likes:
+
+```
+1. Browser faz GET https://meu-app.workers.dev/?post=gato-fofo
+        │
+        ▼
+2. Cloudflare encaminha para o data center mais próximo
+        │
+        ▼
+3. Worker.fetch() corre
+   - lê "gato-fofo" do URL
+   - env.LIKES.getByName("gato-fofo") → stub
+        │  (RPC pela rede interna da Cloudflare)
+        ▼
+4. DO "gato-fofo" (pode estar noutro data center)
+   - acorda, se estava a dormir
+   - darLike(): lê do SQLite, soma, grava
+   - devolve 3
+        │
+        ▼
+5. Worker recebe 3 → new Response("... 3 likes")
+        │
+        ▼
+6. Browser mostra a resposta
+```
+
+O mesmo fluxo em diagrama:
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant W as Worker (sem estado)
+    participant D as DO "gato-fofo" (+SQLite)
+    B->>W: GET /?post=gato-fofo
+    W->>D: stub.darLike()
+    D->>D: lê/grava no SQLite
+    D-->>W: 3
+    W-->>B: "O post gato-fofo tem 3 likes"
+```
+
+---
+
+## 6.5 Revisão rápida de HTTP
+
+### As 3 partes de um pedido
+```
+POST /livros HTTP/1.1                ← 1. linha do pedido: MÉTODO + CAMINHO
+Host: biblioteca.com                 ┐
+Content-Type: application/json       │ 2. headers: metadados
+Authorization: Bearer abc123         ┘
+                                     ← linha em branco
+{"titulo": "Os Maias"}               ← 3. body: os dados (opcional)
+```
+Analogia da **carta**: método + caminho = **endereço no envelope**; headers = **carimbos** ("frágil", "urgente"); body = **a carta**. O encaminhamento (routing) decide-se pelo endereço, nunca pelos carimbos.
+
+- `Content-Type` diz **o formato do body**, não o destino nem a intenção.
+
+### Os métodos que importam
+| Método | Para quê | Muda o servidor? | Exemplo (biblioteca) |
+|---|---|---|---|
+| `GET` | ler | **não** (deve ser "seguro") | `GET /livros/42` → ver o livro 42 |
+| `POST` | criar / ação | sim | `POST /livros` → registar livro novo |
+| `PUT` / `PATCH` | substituir / alterar | sim | `PATCH /livros/42` → mudar o título |
+| `DELETE` | apagar | sim | `DELETE /livros/42` |
+
+⚠️ Nunca criar/alterar coisas num `GET`: browsers, crawlers e prefetch fazem GETs sozinhos, e um refresh repete-o.
+
+### Códigos de resposta mais comuns
+| Código | Significa |
+|---|---|
+| `200 OK` | correu bem, aqui está |
+| `201 Created` | criei uma coisa nova |
+| `400 Bad Request` | o teu pedido está mal feito |
+| `404 Not Found` | não existe |
+| `405 Method Not Allowed` | o caminho existe, mas não aceita esse método |
+| `500 Internal Server Error` | rebentou do meu lado |
+
+### No Worker
+O objeto `request` (API `Request` standard da web) já te dá as partes separadas — ver docs: https://developers.cloudflare.com/workers/runtime-apis/request/
+O caminho tira-se do URL completo com `new URL(...)` (ver exemplo da secção 2).
+
+---
+
+## 7. Glossário rápido
+
+| Termo | Significado curto |
+|---|---|
+| **Serverless** | não geres servidores; a plataforma corre o código por ti |
+| **Edge** | data centers perto do utilizador |
+| **Worker** | função `fetch(request) → Response`, sem estado |
+| **Binding** | ligação declarada no `wrangler.jsonc` que aparece em `env` |
+| **Durable Object** | instância de classe com ID único global + storage próprio |
+| **Namespace** | o "tipo" de DO (ex.: `env.LIKES`); contém todas as instâncias |
+| **Stub** | "telecomando" para um DO; as chamadas são RPC |
+| **RPC** | chamar um método que corre noutro sítio, como se fosse local |
+| **Single-thread** | o DO trata um pedido de cada vez → sem race conditions |
+| **Hibernação** | o DO sai da memória quando está parado; o storage fica |
+| **Migração** | entrada no `wrangler.jsonc` que regista criar/renomear/apagar classes DO |
+| **compatibility_date** | data que fixa o comportamento do runtime para não mudares sem querer |
+
+---
+
+## 8. Dúvidas que já tive
+
+> Registo das perguntas que surgiram, com a resposta curta.
+
+- **`getByName("foo")` vs `getByName("bar")` — mesmo objeto?**
+  Não, são dois objetos diferentes. E pedir `"foo"` duas vezes (mesmo de sítios diferentes do mundo) dá **sempre o mesmo** objeto. Não é "proibido haver nomes iguais": nome igual = mesmo objeto. É assim que duas pessoas acabam na mesma sala.
+
+- **A "chave" (nome/ID) é a classe?**
+  Não. A **classe** é o molde (uma só, ex.: `Sala`). Cada **nome/ID** é uma **instância** desse molde (uma sala concreta, com o seu SQLite). Uma classe → milhões de instâncias possíveis.
+
+- **Porque mudar o nome da classe DO antes do primeiro deploy?**
+  As `migrations` no `wrangler.jsonc` são um **histórico permanente** (tipo commits) do que aconteceu às classes na Cloudflare.
+  - **Antes do deploy**: nada existe lá → editas a `v1` à vontade, custo zero.
+  - **Depois do deploy**: tens de juntar uma migração nova, ex.:
+    ```jsonc
+    { "tag": "v2", "renamed_classes": [{ "from": "Antiga", "to": "Nova" }] }
+    ```
+    Os dados **ficam** (não se apaga nada), mas é mais um passo e, se te esqueceres, o deploy falha.
+  - ⚠️ `deleted_classes` **apaga** os dados de todas as instâncias dessa classe. Esse é o cenário perigoso.
+  - Lição: nomes e estrutura base decidem-se cedo.
+
+- **Depois de criar o ID, tenho de o "guardar" no DO?**
+  Não. O ID **é** a morada do objeto: quem tiver a string consegue chegar lá com `idFromString(...)`. Nada é guardado pelo `newUniqueId()`; o objeto só passa a existir quando alguém lhe chama um método.
+  Exemplo (fora do projeto): é como um número de cacifo num ginásio. Não precisas de escrever o número *dentro* do cacifo; basta tu teres o papelinho.
+  Também não vale a pena fazer `id → toString() → idFromString()` no mesmo pedido: dá exatamente o mesmo ID. O `idFromString` serve para o **pedido seguinte**, quando o cliente te devolve a string (ex.: `GET /rooms/<id>`).
+
+- **`Response.json("texto")` vs `Response.json({ ... })`?**
+  Os dois funcionam, mas uma API costuma devolver um **objeto** com campos com nome, ex.: `{ "nome": "Ana", "idade": 30 }`. Assim o cliente lê `resposta.nome` e podes acrescentar campos mais tarde sem partir quem já usa a API.
+
+- **O `Response.json(obj)` manda "o objeto" e mantém-no atualizado?**
+  Não. Faz uma **fotografia**: converte o objeto em texto (`JSON.stringify`), mete esse texto no corpo da resposta e põe o cabeçalho `Content-Type: application/json`. Envia uma vez e acabou. O cliente recebe **texto** e reconstrói uma cópia dele com `await res.json()`.
+  ```
+  Servidor: { nome: "Ana" }  ──stringify──►  '{"nome":"Ana"}'  ──rede──►  Cliente: res.json() → { nome: "Ana" } (cópia)
+  ```
+  Se depois o objeto mudar no servidor, o cliente **não sabe**: teria de fazer outro pedido. Para receber mudanças em tempo real é que se usa **WebSocket** (ligação que fica aberta).
+
+- **"Devolve um objeto" quer dizer mexer na classe do Durable Object?**
+  Não. Em JavaScript "objeto" também é só um **saco de dados** escrito na hora com chavetas, sem classe nenhuma:
+  ```ts
+  const nome = "Ana";
+  const idade = 30;
+  const pessoa = { nome: nome, idade: idade };   // objeto literal
+  return Response.json(pessoa);                  // corpo: {"nome":"Ana","idade":30}
+  ```
+  Atalho: quando a chave e a variável têm o mesmo nome, `{ nome, idade }` é igual a `{ nome: nome, idade: idade }`.
+  A classe do DO (`Room`) é outra coisa: o "molde" de cada sala. O que se manda ao cliente é só uma fotografia de dados (ver dúvida do `Response.json`).
+
+- **A tabela de mensagens precisa de uma coluna `sala_id`?**
+  Não. Com Durable Objects cada instância tem o **seu próprio SQLite**. A base de dados *já é* da sala, por isso todas as linhas lá dentro pertencem a ela.
+  ```
+  Base de dados "normal" (uma para todos)      Durable Objects (uma por instância)
+  ┌──────────────────────────────┐             ┌─ Sala A ─────────┐  ┌─ Sala B ─────────┐
+  │ sala_id | texto              │             │ texto            │  │ texto            │
+  │ A       | "caiu"             │             │ "caiu"           │  │ "olá"            │
+  │ B       | "olá"              │             │ "voltou"         │  └──────────────────┘
+  │ A       | "voltou"           │             └──────────────────┘
+  └──────────────────────────────┘
+  ```
+  Bónus: uma sala **nunca** consegue ler as mensagens de outra, mesmo com um bug no SQL.
+
+- **Como guardar a hora: `INTEGER` ou `TEXT`?**
+  `Date.now()` dá milissegundos desde 1970 (ex.: `1762870000000`). Guardar como `INTEGER`:
+  - ordena-se e compara-se como número (`ORDER BY`, "mensagens dos últimos 5 min");
+  - não há confusões de fuso horário: converte-se para texto só na hora de mostrar.
+
+- **IDs sequenciais (1, 2, 3…) são inseguros? Devia usar `BIGINT`?**
+  - `BIGINT` não muda nada no SQLite: `INTEGER` **já é 64 bits**. O tamanho do número não o torna mais difícil de adivinhar; sequencial continua sequencial.
+  - O risco real chama-se **enumeração** (ou IDOR): se o id **sozinho** dá acesso a uma coisa, um atacante tenta `/faturas/1`, `/faturas/2`, `/faturas/3`… e vê as faturas dos outros.
+  - Regra: **o id que dá acesso tem de ser impossível de adivinhar** (aleatório e comprido). Um id **interno**, que só se usa depois de já teres passado essa porta, pode ser sequencial à vontade.
+  - Exemplo fora do projeto: num hotel, o cartão da porta tem de ser impossível de copiar. Os números das gavetas *dentro* do quarto podem ser 1, 2, 3: quem lá chega já entrou.
+  - Bónus do sequencial: dá a **ordem de chegada** de graça. Um id aleatório não.

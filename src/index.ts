@@ -40,6 +40,13 @@ export class Room extends DurableObject<Env> {
 	}
 }
 
+/*
+id          INTEGER PRIMARY KEY AUTOINCREMENT
+author      TEXT    NOT NULL
+content     TEXT    NOT NULL
+created_at  INTEGER NOT NULL
+*/
+
 //WORKER server https
 export default {
 	/**
