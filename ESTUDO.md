@@ -24,7 +24,6 @@
     2. Que método do `env.ROOMS` reconstrói o ID a partir do texto do URL? (secção 3, "Formas de obter um ID")
     3. O que acontece com `/rooms/batata/messages`, e que código HTTP devolver?
   - Depois — sub-passo 5: testar com curl (2 mensagens voltam por ordem, outra sala não as vê) e deploy.
-- Pendente: confirmar se o repo tem de ter o prefixo `cf_ai_` antes de candidatar.
 
 ## Índice
 
