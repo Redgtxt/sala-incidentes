@@ -891,5 +891,38 @@ Pensa no pedido acima e imagina que o cliente se enganou e mandou o body `Gostei
   ```
   O stub faz o papel desse "ponteiro remoto". Por isso os campos (`this.contador`) são como cache: podem desaparecer. Só o que está no SQLite é garantido.
 
+- **Em `localhost` também passo pelo DNS, anycast e data centers?**
+  Não. Com `npm run dev` (`wrangler dev`), o **workerd**, o mesmo programa que a Cloudflare usa, corre **no teu PC**. Não há internet pelo meio:
+  ```
+  localhost (wrangler dev):   browser ──► o teu PC (workerd) ──► fetch()
+  produção (deploy):          browser ──► DNS ──► anycast ──► data center ──► workerd ──► fetch()
+  ```
+  O teu `fetch()` é o mesmo nos dois casos. Só muda o caminho até lá.
+
+- **Quem decide para onde vai o pedido: a Cloudflare ou o meu código?**
+  Os dois, mas em **níveis diferentes**:
+  1. A Cloudflare olha só para o **nome do site** (header `Host`) e escolhe **qual Worker** corre. Não olha para o método nem para o caminho.
+  2. O **teu código**, dentro do `fetch()`, olha para o **método e o caminho** e escolhe **o que fazer** (os teus `if`).
+  Exemplo fora do projeto: num centro comercial, o segurança da porta só te diz em que **loja** estás (a Cloudflare). Lá dentro, o empregado da loja vê o que pedes e decide (o teu `fetch`).
+  E ninguém "procura" o melhor data center: o anycast é automático, são os routers da internet que levam o pacote pelo caminho mais curto.
+
 - **O que faz `split("/")`?**
   Corta um texto em pedaços em cada `/` e devolve uma lista. Exemplo fora do projeto: `"2026/11/17".split("/")` → `["2026", "11", "17"]`, e o mês está em `[1]`. Se o texto começar com `/`, o primeiro pedaço é `""` (antes da barra não há nada).
+
+- **O que faz o `export default`? É para usar o código em vários sítios?**
+  Em parte. Qualquer `export` deixa outro ficheiro usar aquilo com `import`. O `default` marca **a peça principal**: só há uma por ficheiro e quem importa escolhe o nome.
+  ```ts
+  // matematica.ts
+  export function soma(a, b) { return a + b; }   // export com nome
+  export default function media(l) { /* ... */ } // o principal
+
+  // app.ts
+  import calcula, { soma } from "./matematica";  // calcula = media; soma tem de se chamar soma
+  ```
+  Num Worker, quem importa é o **runtime** (workerd), não outro ficheiro teu:
+  ```
+  workerd carrega o index.ts
+   ├─ export default { fetch } → "onde está o handler?" → chama fetch() em cada pedido
+   └─ export class Room        → wrangler.jsonc tem class_name: "Room" → procura-a pelo NOME
+  ```
+  Sem o `export default`, o Worker não tem `fetch` e não arranca. Sem o `export` na classe, o binding do DO falha.
