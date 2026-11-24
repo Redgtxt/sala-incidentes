@@ -5,7 +5,7 @@
 
 ## Onde ficámos
 
-**Última sessão: 2026-11-11.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
+**Última sessão: 2026-11-24.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
 
 - ✅ Passo 0 — setup.
 - ✅ Passo 1 — `POST /rooms` cria uma sala e devolve `{ id, url }`. Publicado em https://sala-incidentes.redgtxt.workers.dev
@@ -19,10 +19,14 @@
     ```
   - ✅ Sub-passos 2+3: na `Room`, o constructor cria a tabela (`IF NOT EXISTS`), `saveMessage` grava e `showMessageTable` devolve `[{ id, author, content, created_at }, …]` por ordem de `id`.
   - 👉 **Próximo — sub-passo 4:** rotas no Worker (`POST`/`GET /rooms/<id>/messages`), ler o corpo JSON, rejeitar texto vazio com 400. Modelo: secção 4, "Como chamar e testar estes métodos".
-    Começar por responder a estas 3 perguntas (ficaram em aberto):
-    1. Como tirar o `<id>` de `url.pathname`? (experimentar `"/rooms/abc/messages".split("/")` na consola)
-    2. Que método do `env.ROOMS` reconstrói o ID a partir do texto do URL? (secção 3, "Formas de obter um ID")
-    3. O que acontece com `/rooms/batata/messages`, e que código HTTP devolver?
+    As 3 perguntas já estão respondidas (2026-11-17):
+    1. `url.pathname.split("/")` → `["", "rooms", "<id>", "messages"]`; o id está em `[2]`. Confirmar `[1] === "rooms"` e `[3] === "messages"`, senão 404.
+    2. `env.ROOMS.idFromString(parts[2])` → objeto ID → `env.ROOMS.get(id)` dá a sala.
+    3. `idFromString("batata")` **lança um erro** → apanhar com `try/catch` e devolver **400**.
+    Feito (2026-11-24): a rota `POST` já valida o caminho e faz `idFromString` com `try/catch` → 400.
+    Falta: `env.ROOMS.get(id)`, ler o body (ver secção 6.5, "Dissecar um pedido"), validar `author`/`content`, chamar `saveMessage`, e a rota `GET`. Neste momento um `POST` válido cai no 404 do fim.
+    Limpar: o `import { log } from "node:console"` (não é usado) e a função `printVariable` / `DEBUG`.
+    Perguntas em aberto: (1) o que acontece se o body não for JSON? (2) `"   "` conta como texto vazio? (3) `POST` e `GET` partilham o início: repetir ou separar pelo método depois?
   - Depois — sub-passo 5: testar com curl (2 mensagens voltam por ordem, outra sala não as vê) e deploy.
 
 ## Índice
@@ -209,6 +213,8 @@ O que acontece:
 | `getByName("x")` / `idFromName("x")` | o mesmo nome dá **sempre** o mesmo ID | quando o nome é público e não faz mal adivinhar (ex.: likes de um post) |
 | `newUniqueId()` | gera um ID **aleatório**, impossível de adivinhar | quando o acesso deve ser só para quem tem o link (ex.: documento privado partilhado) |
 | `idFromString(str)` | reconstrói um ID a partir do texto (ex.: vindo do URL) | para voltar ao objeto criado com `newUniqueId()` |
+
+⚠️ Se o texto não for um ID válido (ex.: `idFromString("batata")`), o método **lança um erro**: não devolve `null` nem cria nada. Como o texto vem de fora (do URL), apanha-o com `try/catch` e responde **400 Bad Request** (o pedido vem mal feito).
 
 Exemplo fora do projeto: num **Google Docs caseiro**, cada documento seria um DO criado com `newUniqueId()`. O ID vai no link (`/doc/8f3a...`). Quem não tem o link não consegue adivinhar o documento.
 
@@ -530,6 +536,58 @@ Analogia da **carta**: método + caminho = **endereço no envelope**; headers = 
 O objeto `request` (API `Request` standard da web) já te dá as partes separadas — ver docs: https://developers.cloudflare.com/workers/runtime-apis/request/
 O caminho tira-se do URL completo com `new URL(...)` (ver exemplo da secção 2).
 
+### Dissecar um pedido, peça a peça
+
+Exemplo fora do projeto: uma **biblioteca** onde se deixam comentários num livro.
+O cliente envia isto (é exatamente o que viaja pela rede, em texto):
+
+```
+POST /livros/42/comentarios?lingua=pt HTTP/1.1
+Host: biblioteca.workers.dev
+Content-Type: application/json
+User-Agent: curl/8.5.0
+
+{"autor": "Rita", "texto": "Gostei muito"}
+```
+
+O mesmo pedido, desmontado:
+
+```
+https://biblioteca.workers.dev/livros/42/comentarios?lingua=pt
+└─┬──┘   └────────┬──────────┘└─────────┬─────────┘└───┬────┘
+protocol        host                pathname         search
+└──────────────┬──────────────┘
+             origin
+```
+
+| Peça | Valor neste exemplo | Como se lê no Worker | Tipo que devolve |
+|---|---|---|---|
+| Método | `POST` | `request.method` | `string` |
+| URL completo | `https://biblioteca.workers.dev/livros/42/comentarios?lingua=pt` | `request.url` | `string` (texto cru) |
+| Origem | `https://biblioteca.workers.dev` | `new URL(request.url).origin` | `string` |
+| Caminho | `/livros/42/comentarios` | `new URL(request.url).pathname` | `string` |
+| Pedaços do caminho | `["", "livros", "42", "comentarios"]` | `pathname.split("/")` | `string[]` |
+| Query string | `pt` | `new URL(request.url).searchParams.get("lingua")` | `string` ou `null` |
+| Um header | `application/json` | `request.headers.get("Content-Type")` | `string` ou `null` |
+| Body | `{"autor": "Rita", ...}` | `await request.json()` (ou `.text()`) | `Promise<...>` |
+
+Repara no padrão: **tudo o que vem antes do body já chegou** quando o `fetch` começa, por isso lê-se diretamente. O **body pode ainda estar a chegar** pela rede, por isso lê-se com `await`.
+
+```
+              ┌──────── chega logo ────────┐   ┌─ pode vir aos bocados ─┐
+  pedido:     │ método │ URL │ headers      │   │ body                   │
+              └────────────────────────────┘   └────────────────────────┘
+  no Worker:   request.method / .url / .headers     await request.json()
+```
+
+#### Armadilhas do body
+- **Só se lê uma vez.** O body é uma *stream* (um tubo): depois de o esvaziares com `.json()`, um segundo `.json()` ou `.text()` dá erro. Se precisares dele duas vezes, guarda o resultado numa variável.
+- **`request.json()` não valida nada.** Devolve o que lá estiver, com tipo `any`/`unknown`. Se o cliente mandar `{"autor": 5}` ou `{}`, recebes isso mesmo. Verificar os campos é trabalho teu.
+- **`Content-Type` é uma promessa do cliente, não uma garantia.** Diz que o body é JSON, mas ninguém confirma até tentares lê-lo.
+
+#### Pergunta para ti (responde antes de ler o código do projeto)
+Pensa no pedido acima e imagina que o cliente se enganou e mandou o body `Gostei muito` (sem chavetas nem aspas). Em que linha do teu `fetch` é que as coisas correm mal, e o que vê o cliente se não fizeres nada?
+
 ---
 
 ## 7. Glossário rápido
@@ -647,3 +705,16 @@ O caminho tira-se do URL completo com `new URL(...)` (ver exemplo da secção 2)
 - **Para "dá-me só as mensagens novas", uso `RETURNING` ou `id` no `SELECT`?**
   `id` no `SELECT`. O `RETURNING` só informa **quem escreveu** sobre a sua própria mensagem. Quem **lê** recebe a lista, guarda o maior `id` que viu e, da próxima vez, pede `WHERE id > ?`.
   Exemplo fora do projeto: num grupo de WhatsApp, o teu telemóvel lembra-se da última mensagem que recebeu e só pede as que vieram depois. Não interessa quem as escreveu.
+
+- **Para que serve tirar o id do URL e usar `idFromString`?**
+  Para ligar o Worker à sala certa. O Worker é a **receção de um hotel**, cada sala é um **quarto**. O cliente diz "recado para o quarto abc123":
+  ```
+  Pessoa ── POST /rooms/abc123/messages {"text":"olá"} ──► Worker
+     Worker: 1. tira "abc123" do caminho      (split("/")[2])
+             2. vai buscar a chave do quarto  (idFromString)
+             3. vai ao quarto e deixa o recado (get(id) → saveMessage)
+  ```
+  `newUniqueId()` = construir um quarto novo (Passo 1). `idFromString()` = ir buscar a chave de um quarto que já existe.
+
+- **O que faz `split("/")`?**
+  Corta um texto em pedaços em cada `/` e devolve uma lista. Exemplo fora do projeto: `"2026/11/17".split("/")` → `["2026", "11", "17"]`, e o mês está em `[1]`. Se o texto começar com `/`, o primeiro pedaço é `""` (antes da barra não há nada).
