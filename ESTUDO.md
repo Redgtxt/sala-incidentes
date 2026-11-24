@@ -34,6 +34,7 @@
 0. [Onde ficámos](#onde-ficámos)
 
 1. [Cloudflare — onde o código corre](#1-cloudflare--onde-o-código-corre)
+   - 1.5 [Antes do Worker — o caminho de um pedido](#15-antes-do-worker--o-caminho-de-um-pedido-até-ao-teu-código)
 2. [Worker — o servidor sem memória](#2-worker--o-servidor-sem-memória)
 3. [Durable Object — o objeto com morada única](#3-durable-object--o-objeto-com-morada-única)
 4. [SQLite dentro do Durable Object](#4-sqlite-dentro-do-durable-object)
@@ -75,6 +76,110 @@ Isto chama-se **serverless** ("sem servidor"). Os servidores existem, mas não s
 
 ### Armadilhas
 - O plano grátis tem **limites diários** (pedidos, tempo de CPU). Os valores atuais estão sempre em `https://developers.cloudflare.com/workers/platform/limits/`. Não decores números: vai lá confirmar.
+
+---
+
+## 1.5 Antes do Worker — o caminho de um pedido até ao teu código
+
+O Worker é o **último** passo de uma viagem. Antes dele acontecem várias coisas que não programas, mas que tens de perceber.
+
+Exemplo fora do projeto: escreves `https://piadas.exemplo.workers.dev/piada` no browser.
+
+### Visão geral (5 etapas)
+
+```
+ [1] DNS          "piadas.exemplo.workers.dev" → qual é o IP?
+       │
+ [2] Anycast      esse IP existe em centenas de sítios → a internet leva-te ao mais perto
+       │
+ [3] Ligação      TCP + TLS (o cadeado do HTTPS) com a máquina da Cloudflare
+       │
+ [4] Encaminhar   a Cloudflare lê o nome do site → "isto é o Worker 'piadas'"
+       │
+ [5] Isolate      carrega o teu código num isolate V8 e chama fetch(request, env, ctx)
+       │
+       ▼
+   a resposta faz o caminho inverso
+```
+
+### [1] DNS — a lista telefónica da internet
+Os computadores não falam por nomes, falam por **endereços IP** (ex.: `104.21.5.10`). O DNS traduz o nome no IP.
+
+- **Servidor tradicional:** o nome aponta para o IP **da tua máquina** (a VPS que alugaste).
+- **Cloudflare:** o nome aponta para um IP **da Cloudflare**. Tu nunca tens máquina nem IP teu.
+
+Analogia: a lista telefónica diz o número da pizzaria. Com a Cloudflare, o número é o da **central de pedidos** da cadeia, não o de uma loja.
+
+### [2] Anycast — o mesmo IP em todo o lado
+Normalmente um IP corresponde a **uma** máquina num sítio. A Cloudflare anuncia o **mesmo IP** a partir de centenas de data centers. Os routers da internet escolhem sempre o caminho mais curto, por isso:
+
+```
+ Utilizador em Lisboa ─► IP 104.21.5.10 ─► chega ao data center de Lisboa
+ Utilizador em Tóquio ─► IP 104.21.5.10 ─► chega ao data center de Tóquio
+```
+Analogia: o **112**. É o mesmo número em todo o país, mas atende-te a central da tua zona.
+
+### [3] Ligação — TCP e TLS
+Antes de enviar o pedido HTTP, o browser abre uma ligação:
+- **TCP**: o "aperto de mão" que garante que os dados chegam inteiros e por ordem.
+- **TLS**: a encriptação (o `https` e o cadeado). A Cloudflare trata do certificado por ti.
+
+Só depois disto viaja o pedido HTTP propriamente dito (secção 6.5): `GET /piada HTTP/1.1` + headers + body.
+
+### [4] Encaminhar — de quem é este pedido?
+Na mesma máquina da Cloudflare correm sites e Workers de **milhões de clientes**. Ela lê o header `Host` (`piadas.exemplo.workers.dev`) e consulta a sua configuração: "este nome pertence ao Worker `piadas`".
+
+Como é que a Cloudflare sabe? Porque fizeste `wrangler deploy`:
+```
+ o teu .ts ──(wrangler compila para .js)──► upload para a Cloudflare
+                                           │
+                     copiado para TODOS os data centers
+```
+O teu código **já está à espera** em cada data center antes de o primeiro pedido chegar.
+
+### [5] Isolate — onde o código corre de facto
+Isto é o que torna os Workers diferentes. Ao longo do tempo, a forma de correr código de clientes evoluiu assim:
+
+| Forma | O que é | Arranque | Exemplo |
+|---|---|---|---|
+| Servidor físico | uma máquina inteira só tua | minutos/horas | servidor na cave |
+| Máquina virtual (VM) | um "computador falso" com o seu próprio sistema operativo | dezenas de segundos | VPS, EC2 |
+| Container | um processo isolado que partilha o sistema operativo | ~1 segundo | Docker |
+| **Isolate V8** | um espaço de memória isolado **dentro de um processo** | **milissegundos** | **Cloudflare Workers** |
+
+O **V8** é o motor de JavaScript do Chrome. Cada separador do Chrome tem a sua memória e não vê os outros: isso é um isolate. A Cloudflare usa a mesma ideia: **um único processo corre milhares de isolates**, de clientes diferentes, cada um fechado na sua caixa.
+
+```
+ ┌──────────── uma máquina da Cloudflare ────────────┐
+ │  processo workerd                                 │
+ │   ┌─────────┐ ┌─────────┐ ┌─────────┐             │
+ │   │ isolate │ │ isolate │ │ isolate │  ... milhares│
+ │   │ "piadas"│ │ loja X  │ │ "piadas"│             │
+ │   └─────────┘ └─────────┘ └─────────┘             │
+ └───────────────────────────────────────────────────┘
+```
+
+Consequências diretas, que explicam tudo o que vem a seguir:
+1. **Arranca tão depressa** que a Cloudflare pode criar e deitar fora isolates à vontade. Não pagas uma máquina parada.
+2. **Pode haver vários isolates do teu Worker ao mesmo tempo**: na mesma máquina, noutras máquinas, noutros data centers. Cada um tem as suas variáveis.
+3. **Um isolate pode ser destruído a qualquer momento.** As variáveis morrem com ele.
+
+👉 É **daqui** que vem o "Worker não tem memória" da secção 2. Não é uma regra arbitrária: é a consequência de correr em isolates descartáveis, espalhados pelo mundo.
+
+### E o que é então "um Worker"?
+A palavra é usada para três coisas. Convém distingui-las:
+1. **O teu código**: o `src/index.ts` com o `export default { fetch }`.
+2. **O produto/serviço** da Cloudflare que corre esse código.
+3. **Uma cópia em execução**: um isolate concreto, numa máquina concreta, a tratar um pedido.
+
+Quando o ESTUDO diz "várias cópias do Worker", é no sentido 3.
+
+### Resumo
+```
+ nome ─DNS─► IP Cloudflare ─anycast─► data center perto ─TLS─► máquina
+      ─Host─► "é o Worker X" ─► isolate V8 com o teu código ─► fetch()
+```
+Tudo até ao `fetch()` é trabalho da Cloudflare. O que escreves começa **dentro** do `fetch()`.
 
 ---
 
