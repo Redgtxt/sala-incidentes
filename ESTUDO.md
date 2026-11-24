@@ -143,6 +143,46 @@ Parece funcionar no teu PC. Em produção, há **várias cópias** do Worker em 
 
 ## 3. Durable Object — o objeto com morada única
 
+### O problema que o DO resolve (o que está por trás)
+
+Exemplo fora do projeto: um **jogo do galo online**. A Ana está em Lisboa, o Kenji em Tóquio, e jogam a mesma partida.
+
+**Passo 1. Só com Workers, não funciona.**
+Cada pedido vai para o data center **mais perto de quem o faz**. A jogada da Ana corre numa cópia do Worker em Lisboa e a do Kenji noutra cópia em Tóquio. São dois programas diferentes, em máquinas diferentes, sem memória partilhada.
+
+```
+ Ana (Lisboa) ──► Worker em Lisboa   tabuleiro? ┐
+                                                ├─ cada um tem o seu (ou nenhum)
+ Kenji (Tóquio) ► Worker em Tóquio   tabuleiro? ┘
+```
+Onde fica o tabuleiro? Não pode ser na memória do Worker: é por isso que a secção 2 diz "sem memória".
+
+**Passo 2. É preciso um ponto de encontro.**
+Os dois Workers têm de falar com **a mesma coisa**, que guarda o tabuleiro e decide quem joga primeiro. Isso é o Durable Object.
+
+```
+ Ana (Lisboa) ──► Worker Lisboa ──┐
+                                  ├──► DO "partida-77" (vive num só sítio, ex.: Frankfurt)
+ Kenji (Tóquio) ► Worker Tóquio ──┘      memória + SQLite com o tabuleiro
+```
+
+**Passo 3. O que a Cloudflare faz por ti, nos bastidores.**
+
+| Quando escreves… | …a Cloudflare faz |
+|---|---|
+| `class Partida extends DurableObject` + `wrangler.jsonc` | regista o molde e associa-lhe um nome (`env.PARTIDAS`) |
+| `env.PARTIDAS.newUniqueId()` | inventa um número único. **Nada é criado ainda** |
+| `env.PARTIDAS.get(id)` | dá-te um stub. O ID diz à rede **onde** o objeto vive (ou vai viver) |
+| `await stub.jogar(...)` (1.ª vez) | escolhe uma máquina (perto de quem chamou), faz o `new Partida()`, corre o `constructor` e o método |
+| `await stub.jogar(...)` (seguintes) | encaminha a chamada para **essa mesma máquina**, venha de onde vier |
+| ninguém chama durante um tempo | tira o objeto da memória (dorme). O SQLite fica guardado em disco |
+| nova chamada depois de dormir | acorda-o: novo `constructor`, os dados do SQLite continuam lá |
+
+**Passo 4. Porque é que o SQLite está "dentro" do objeto.**
+O ficheiro SQLite fica **na mesma máquina** que o objeto. Ler e gravar é quase tão rápido como mexer numa variável, porque não há viagem de rede até uma base de dados. A Cloudflare faz cópias de segurança por ti, para que os dados não se percam se a máquina avariar.
+
+**Resumo numa frase:** o Worker é a porta de entrada, que existe em todo o lado e não guarda nada. O DO é o sítio único onde o estado de uma coisa (uma partida, uma sala) vive.
+
 ### A ideia
 Um Durable Object (DO) é **uma instância de uma classe TypeScript** com três superpoderes:
 
