@@ -716,5 +716,35 @@ Pensa no pedido acima e imagina que o cliente se enganou e mandou o body `Gostei
   ```
   `newUniqueId()` = construir um quarto novo (Passo 1). `idFromString()` = ir buscar a chave de um quarto que já existe.
 
+- **Depois de `newUniqueId()` a sala já existe?**
+  Não. `newUniqueId()` só **inventa uma morada** (um número). Não corre nenhum código do DO nem grava nada. O DO só ganha vida na **primeira chamada** a um método, feita através do stub (`get(id)` → `stub.metodo()`). Só nessa altura corre o `constructor`, e a tabela é criada nesse momento.
+  Exemplo fora do projeto: um número de telemóvel novo que ninguém usou. Podes dá-lo a toda a gente, mas o cartão SIM só é ativado na primeira chamada.
+  ```
+  newUniqueId()      → "a1b2..."  (só um número; nada existe ainda)
+  get(id)            → stub       (o telecomando; ainda nada existe)
+  stub.saveMessage() → o DO acorda, corre o constructor, cria a tabela, grava
+  ```
+
+- **Um Durable Object é como uma instância de uma classe em C++?**
+  Em parte. A classe (`Room`) é o molde e cada sala é uma instância com o seu estado. Mas há diferenças importantes:
+
+  | | Objeto C++ | Durable Object |
+  |---|---|---|
+  | Quem cria | tu, com `new Room()` | a Cloudflare, na 1.ª chamada a esse ID |
+  | Identidade | endereço de memória (`0x7ff...`) | ID (`newUniqueId()`), igual no mundo inteiro |
+  | Quantas cópias | quantas quiseres | **uma só** por ID, em todo o planeta |
+  | Como chamas | `sala->guardar()` (direto) | `stub.guardar()` (pela rede, sempre `await`) |
+  | Memória (campos) | vive até ao `delete` | apaga-se quando o DO "dorme" |
+  | Dados que duram | não há (morre com o programa) | `ctx.storage` (SQLite), sobrevive a tudo |
+  | Concorrência | várias threads podem entrar ao mesmo tempo | um pedido de cada vez |
+
+  Exemplo fora do projeto: o mais parecido em C++ é um **singleton por chave**, num servidor remoto, a que só chegas por um **proxy**:
+  ```cpp
+  // ideia, não é API real
+  Room& sala = mundo.obter("a1b2");   // o mesmo objeto para toda a gente
+  sala.guardar("Rita", "olá");        // na verdade viaja pela rede
+  ```
+  O stub faz o papel desse "ponteiro remoto". Por isso os campos (`this.contador`) são como cache: podem desaparecer. Só o que está no SQLite é garantido.
+
 - **O que faz `split("/")`?**
   Corta um texto em pedaços em cada `/` e devolve uma lista. Exemplo fora do projeto: `"2026/11/17".split("/")` → `["2026", "11", "17"]`, e o mês está em `[1]`. Se o texto começar com `/`, o primeiro pedaço é `""` (antes da barra não há nada).
