@@ -29,6 +29,13 @@
     Perguntas em aberto: (1) o que acontece se o body não for JSON? (2) `"   "` conta como texto vazio? (3) `POST` e `GET` partilham o início: repetir ou separar pelo método depois?
   - Depois — sub-passo 5: testar com curl (2 mensagens voltam por ordem, outra sala não as vê) e deploy.
 
+**Sessão 2026-11-24 — demos uns passos atrás para perceber a teoria (sem código novo):**
+- Lido/escrito: secção 1.5 (caminho de um pedido: DNS → anycast → TLS → Host → isolate), início da secção 3 ("O problema que o DO resolve"), 6.5 "Dissecar um pedido", e várias dúvidas na secção 8 (localhost vs. produção, quem decide o 404, o que é um isolate, se o isolate morre depois da resposta, DO vs. C++, quando a sala ganha vida).
+- Já percebido: a Cloudflare escolhe **qual Worker** pelo nome do site, e o meu código decide **o que fazer** pelo método + caminho. Isolates diferentes não partilham memória e podem morrer a qualquer altura, por isso um array no Worker não serve para guardar mensagens.
+- Revisão do `Room` feita (ver perguntas abaixo). Arrumações sugeridas: apagar o comentário da tabela (repete o `CREATE TABLE`), mudar `showMessageTable` → `listMessages`, tipar o `exec<...>`, tirar os espaços duplos.
+- ✅ As 5 perguntas de revisão foram respondidas a 2026-11-25 (resumo na secção 8, "Memória vs. disco no `Room`"). Ideia central: **`this.x` = memória, apaga-se quando o Room dorme; tabela = disco, fica.**
+- 👉 **A seguir:** voltar ao sub-passo 4 (código da rota).
+
 ## Índice
 
 0. [Onde ficámos](#onde-ficámos)
@@ -740,6 +747,7 @@ Pensa no pedido acima e imagina que o cliente se enganou e mandou o body `Gostei
 | Termo | Significado curto |
 |---|---|
 | **Serverless** | não geres servidores; a plataforma corre o código por ti |
+| **Isolate** | caixa fechada de memória onde corre uma cópia do Worker; criada e destruída pela Cloudflare em milissegundos |
 | **Edge** | data centers perto do utilizador |
 | **Worker** | função `fetch(request) → Response`, sem estado |
 | **Binding** | ligação declarada no `wrangler.jsonc` que aparece em `env` |
@@ -906,6 +914,30 @@ Pensa no pedido acima e imagina que o cliente se enganou e mandou o body `Gostei
   Exemplo fora do projeto: num centro comercial, o segurança da porta só te diz em que **loja** estás (a Cloudflare). Lá dentro, o empregado da loja vê o que pedes e decide (o teu `fetch`).
   E ninguém "procura" o melhor data center: o anycast é automático, são os routers da internet que levam o pacote pelo caminho mais curto.
 
+- **O que é um "isolate"?**
+  A palavra é inglesa, *isolate*: "coisa isolada". Não é "isolante". É uma **caixa fechada de memória** onde corre um bocado de código JavaScript. O que está dentro de uma caixa não vê nem mexe no que está nas outras.
+  Exemplo fora do projeto: os **separadores do Chrome**. Tens o Gmail num e o YouTube noutro. Correm no mesmo browser, mas o YouTube não consegue ler as variáveis do Gmail. Cada separador é (por baixo) um isolate.
+  ```
+   ┌───────── 1 programa (processo) numa máquina ─────────┐
+   │  [caixa]          [caixa]          [caixa]           │
+   │  teu Worker       site de outro    teu Worker de novo│
+   │  mensagens=[..]   carrinho=[..]    mensagens=[]      │
+   └──────────────────────────────────────────────────────┘
+  ```
+  Porquê caixas e não máquinas inteiras? Porque criar uma caixa leva **milissegundos** e gasta pouca memória. A Cloudflare consegue ter milhares numa só máquina, criar uma quando chega um pedido e deitá-la fora quando não precisa.
+  Em resumo: **"uma cópia do Worker" = "um isolate"**. Quando leres isolate, pensa "a caixa onde o meu código está a correr agora".
+
+- **O Worker (isolate) é destruído depois de enviar a resposta?**
+  **Não necessariamente.** Normalmente o isolate fica "quente" e é **reaproveitado** para os pedidos seguintes que chegam a essa máquina. Pode até tratar vários pedidos ao mesmo tempo. É destruído quando a Cloudflare quer: esteve parado, a máquina precisa de memória, fizeste um novo deploy...
+  Exemplo fora do projeto: um empregado de café temporário. Depois de servir um cliente, normalmente fica e serve o próximo. Mas o gerente pode mandá-lo embora a qualquer hora, sem avisar, e amanhã está lá outro.
+  ```
+  pedido 1 ─► isolate A (criado)  ┐
+  pedido 2 ─► isolate A (o mesmo) ├─ variáveis globais "parecem" funcionar
+  pedido 3 ─► isolate B (outra máquina) ← não vê nada do A
+  ...       ─► A destruído         ← tudo o que estava no A desaparece
+  ```
+  ⚠️ É por isso que um `let contador = 0` global **parece funcionar** em testes (o mesmo isolate responde várias vezes) e falha em produção. A regra não é "morre sempre", é "**não podes contar** com ele vivo nem com ser o mesmo".
+
 - **O que faz `split("/")`?**
   Corta um texto em pedaços em cada `/` e devolve uma lista. Exemplo fora do projeto: `"2026/11/17".split("/")` → `["2026", "11", "17"]`, e o mês está em `[1]`. Se o texto começar com `/`, o primeiro pedaço é `""` (antes da barra não há nada).
 
@@ -926,3 +958,18 @@ Pensa no pedido acima e imagina que o cliente se enganou e mandou o body `Gostei
    └─ export class Room        → wrangler.jsonc tem class_name: "Room" → procura-a pelo NOME
   ```
   Sem o `export default`, o Worker não tem `fetch` e não arranca. Sem o `export` na classe, o binding do DO falha.
+
+- **Memória vs. disco no `Room` (revisão de 2026-11-25)**
+  O DO também **executa código**: o Worker é o rececionista que "liga" para a sala, mas `saveMessage` corre **dentro** do `Room`. E o `Room` tem dois sítios para guardar coisas:
+  ```
+  this.mensagens, this.contador  → MEMÓRIA → apaga-se quando o Room dorme
+  this.ctx.storage.sql (tabela)  → DISCO   → sobrevive ao sono
+  ```
+  Exemplo fora do projeto: um empregado de mesa. O que tem **na cabeça** (memória) esquece quando vai para casa. O que escreveu **no livro de reservas** (disco) está lá no dia seguinte.
+  - Os isolates não partilham memória: se a Ana grava "olá" num array do isolate A, o Rui no isolate B **não vê nada**.
+  - `this.contador++` 3 vezes, o Room dorme, 4.ª mensagem → acorda, o `constructor` corre, o contador volta a 0 → vale **1**. `SELECT COUNT(*)` → **4**, porque conta as linhas no disco.
+  - **Quando corre o `constructor`?** Quando o objeto **nasce**: no primeiro pedido à sala e sempre que acorda depois de dormir. **Não** corre em cada chamada de método se o Room ainda estiver acordado.
+  - **`POST /rooms` não cria a sala**, só gera um id (`newUniqueId`). A sala nasce no primeiro pedido que lhe chega (`env.ROOMS.get(id)` + chamada a um método) → `constructor` → `CREATE TABLE IF NOT EXISTS` cria a tabela → `GET` devolve `[]`.
+  - Por isso **nunca** `DROP TABLE` no `constructor`: apagava tudo **sempre** que a sala acordasse.
+  - **Validar onde?** No Worker de certeza (lê o body e recusa com 400 sem incomodar o Room). No Room como segurança extra (é o dono dos dados).
+  - **Devolver o id criado:** o `id` é `AUTOINCREMENT`, não o metes tu. Usa `INSERT ... RETURNING id`.
