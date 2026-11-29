@@ -5,7 +5,7 @@
 
 ## Onde ficámos
 
-**Última sessão: 2026-11-24.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
+**Última sessão: 2026-11-25.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
 
 - ✅ Passo 0 — setup.
 - ✅ Passo 1 — `POST /rooms` cria uma sala e devolve `{ id, url }`. Publicado em https://sala-incidentes.redgtxt.workers.dev
@@ -34,7 +34,7 @@
 - Já percebido: a Cloudflare escolhe **qual Worker** pelo nome do site, e o meu código decide **o que fazer** pelo método + caminho. Isolates diferentes não partilham memória e podem morrer a qualquer altura, por isso um array no Worker não serve para guardar mensagens.
 - Revisão do `Room` feita (ver perguntas abaixo). Arrumações sugeridas: apagar o comentário da tabela (repete o `CREATE TABLE`), mudar `showMessageTable` → `listMessages`, tipar o `exec<...>`, tirar os espaços duplos.
 - ✅ As 5 perguntas de revisão foram respondidas a 2026-11-25 (resumo na secção 8, "Memória vs. disco no `Room`"). Ideia central: **`this.x` = memória, apaga-se quando o Room dorme; tabela = disco, fica.**
-- 👉 **A seguir:** voltar ao sub-passo 4 (código da rota).
+- 👉 **A seguir:** voltar ao sub-passo 4 (código da rota). Retomar com esta pergunta (ainda sem resposta): logo a seguir ao `try/catch` da rota `POST`, que linha te dá a sala a partir do `id` (que método do `env.ROOMS`)? E porque é que o `let id;` tem de ser declarado **fora** do `try`?
 
 ## Índice
 
