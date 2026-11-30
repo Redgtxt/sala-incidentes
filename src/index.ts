@@ -1,29 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 
-
-/**
- * Welcome to Cloudflare Workers! This is your first Durable Objects application.
- *
- * - Run `npm run dev` in your terminal to start a development server
- * - Open a browser tab at http://localhost:8787/ to see your Durable Object in action
- * - Run `npm run deploy` to publish your application
- *
- * Bind resources to your worker in `wrangler.jsonc`. After adding bindings, a type definition for the
- * `Env` object can be regenerated with `npm run cf-typegen`.
- *
- * Learn more at https://developers.cloudflare.com/durable-objects
- */
-
-/** A Durable Object's behavior is defined in an exported Javascript class */
-
-
 export class Room extends DurableObject<Env> {
 
 	constructor(ctx: DurableObjectState, env: Env)
 	{
 		super(ctx, env);
 
-		//Creating the table
 		 this.ctx.storage.sql.exec(`
 			CREATE TABLE IF NOT EXISTS messages(
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,7 +16,7 @@ export class Room extends DurableObject<Env> {
 			`);
 	}
 
-	async  saveMessage(author: string,content: string)
+	async saveMessage(author: string,content: string)
 	{
 		this.ctx.storage.sql.exec(
 			"INSERT INTO messages (author,content,created_at)  VALUES(?,?,?)",
@@ -56,6 +38,8 @@ content     TEXT    NOT NULL
 created_at  INTEGER NOT NULL
 */
 
+
+
 //WORKER server https
 export default {
 	/**
@@ -75,17 +59,42 @@ export default {
 		//Checks for the path and method we are using in this case we want to create a room
 		if(url.pathname === "/rooms" && request.method === 'POST')
 			{
-				//Created id
+				//create a unique id for the seasson
 				const id = env.ROOMS.newUniqueId();
+
 				//Convert to string
 				const room_id = id.toString();
-				//Joins the id and the  room to the url
+
+				//Joins the id and the  room to create the the url
 				const url_path = url.origin.concat(`/rooms/${room_id}`);
-							
+					
+				//Agora o cliente sabe qual e o id da sala e como aceder a ela
 				return Response.json({id: room_id ,url: url_path },{status: 201});
-				
 			}
 
+		//["", "rooms", "abc123", "messages"]
+		const parts = url.pathname.split("/");
+		if(parts[1] === "rooms" && parts[3] === "messages" && request.method === 'POST'&& parts.length === 4)
+		{
+			console.log("aaaaaaaa");
+			let id;
+			try
+			{
+				id = env.ROOMS.idFromString(parts[2]);
+			}
+			catch
+			{
+				return new Response("invalid id",{status: 400});
+			}
+			const stub = env.ROOMS.get(id);
+			//Tenho de guardar os valores que vem do body do pedido
+			//A usar o stubheaders
+			const dados = await request.json();
+			console.log(request.headers.get("author"));
+			//console.log(dados.sp);  
+			//const saveMessage = await stub.saveMessage(request.body);
+
+		}
 		return new Response("Not Found",{status: 404});
 	},
 } satisfies ExportedHandler<Env>;
