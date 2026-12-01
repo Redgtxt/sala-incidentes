@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
+type Dados = {author: string,content: string};
+
 export class Room extends DurableObject<Env> {
 
 	constructor(ctx: DurableObjectState, env: Env)
@@ -24,20 +26,12 @@ export class Room extends DurableObject<Env> {
 		);
 	}
 
-	async showMessageTable()
+	async listMessages()
 	{
 		return this.ctx.storage.sql.exec("SELECT id, author ,content ,created_at FROM messages ORDER BY id").toArray();
 	}
 
 }
-
-/*
-id          INTEGER PRIMARY KEY AUTOINCREMENT
-author      TEXT    NOT NULL
-content     TEXT    NOT NULL
-created_at  INTEGER NOT NULL
-*/
-
 
 
 //WORKER server https
@@ -74,9 +68,8 @@ export default {
 
 		//["", "rooms", "abc123", "messages"]
 		const parts = url.pathname.split("/");
-		if(parts[1] === "rooms" && parts[3] === "messages" && request.method === 'POST'&& parts.length === 4)
+		if(parts[1] === "rooms" && parts[3] === "messages" && parts.length === 4)
 		{
-			console.log("aaaaaaaa");
 			let id;
 			try
 			{
@@ -86,14 +79,39 @@ export default {
 			{
 				return new Response("invalid id",{status: 400});
 			}
-			const stub = env.ROOMS.get(id);
-			//Tenho de guardar os valores que vem do body do pedido
-			//A usar o stubheaders
-			const dados = await request.json();
-			console.log(request.headers.get("author"));
-			//console.log(dados.sp);  
-			//const saveMessage = await stub.saveMessage(request.body);
 
+			//Pegar o id da sala
+			const stub = env.ROOMS.get(id);
+			
+			if(request.method === "POST")
+				{	
+				//Returna um objeto com a informaçao body
+				let dados;
+				try
+				{
+					dados = await request.json<Dados>();
+				}
+				catch{
+					return new Response("Please use a json",{status:400})
+				}
+	
+				//BO
+				if(!dados)
+					return new Response("Must have a body",{status: 400});
+	
+				if(typeof dados.author !== "string" || dados.author.trim() === "" || typeof dados.content !== "string" || dados.content.trim() === "")
+				{
+					return new Response("Must write the author and a message",{status: 400});
+				}
+					await stub.saveMessage(dados.author,dados.content);
+					return new Response("Message Saved",{status: 201});
+			}
+			else if(request.method === "GET")
+			{				
+					return Response.json(await stub.listMessages(),{status: 200});
+			}
+
+			return new Response("Method not allowed.",{status: 405,headers:{ Allow: "GET, POST" } });
 		}
 		return new Response("Not Found",{status: 404});
 	},

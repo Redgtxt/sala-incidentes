@@ -29,6 +29,8 @@
     Perguntas em aberto: (1) o que acontece se o body não for JSON? (2) `"   "` conta como texto vazio? (3) `POST` e `GET` partilham o início: repetir ou separar pelo método depois?
   - Depois — sub-passo 5: testar com curl (2 mensagens voltam por ordem, outra sala não as vê) e deploy.
 
+**Sessão 2026-12-01:** criado o painel de testes `public/testes.html` (servido pelo Worker via `assets`, ver secção 5). Para testar: `npx wrangler dev` → `http://localhost:8787/testes`. Tem botões para criar sala, enviar/ler mensagens e "casos difíceis" (body não JSON, espaços, id inválido…). Pergunta pendente: o que faz `await request.json()` com o body `ola`, e que código recebe o cliente?
+
 **Sessão 2026-11-24 — demos uns passos atrás para perceber a teoria (sem código novo):**
 - Lido/escrito: secção 1.5 (caminho de um pedido: DNS → anycast → TLS → Host → isolate), início da secção 3 ("O problema que o DO resolve"), 6.5 "Dissecar um pedido", e várias dúvidas na secção 8 (localhost vs. produção, quem decide o 404, o que é um isolate, se o isolate morre depois da resposta, DO vs. C++, quando a sala ganha vida).
 - Já percebido: a Cloudflare escolhe **qual Worker** pelo nome do site, e o meu código decide **o que fazer** pelo método + caminho. Isolates diferentes não partilham memória e podem morrer a qualquer altura, por isso um array no Worker não serve para guardar mensagens.
@@ -603,6 +605,34 @@ O Wrangler é a **CLI oficial** da Cloudflare. Faz para os Workers o que o `nest
 ### O ficheiro `worker-configuration.d.ts`
 É **gerado** pelo `wrangler types`. Não se edita à mão. É o que faz `env.MY_DURABLE_OBJECT` ter autocomplete.
 
+### Ficheiros estáticos (`assets`)
+Um Worker também pode servir ficheiros "parados" (HTML, CSS, imagens) sem escreveres código para isso. Basta dizer qual é a pasta:
+
+```jsonc
+"assets": { "directory": "./public/" }
+```
+
+```
+pedido GET /testes
+      │
+      ▼
+existe public/testes.html? ──sim──► devolve o ficheiro (o teu fetch() nem corre)
+      │
+     não
+      ▼
+corre o fetch() do Worker (as tuas rotas: /rooms, …)
+```
+
+**Analogia:** uma loja com montra e balcão. O que está na montra (os ficheiros) leva-se logo. Para o resto, pede-se ao balcão (o teu código).
+
+**Exemplo (fora do projeto):** um site de receitas com `public/index.html` e `public/estilo.css`, e uma rota `/api/receitas` no Worker. A página e o CSS saem diretamente da pasta, e só a API passa pelo código.
+
+**Porque é que a página tem de vir do mesmo Worker:** se abrires um `.html` com duplo clique (`file://…`) e ele fizer `fetch` ao `localhost:8787`, o browser bloqueia a resposta (regra **CORS**: uma página só lê respostas da *mesma origem*, a não ser que o servidor diga que outras podem). Servida pelo Worker, a página e a API têm a mesma origem e o problema não existe.
+
+**No projeto:** `public/testes.html` é um painel de testes (ferramenta, não é a página de chat do passo 7). Com `npx wrangler dev`, abre `http://localhost:8787/testes`.
+
+**Armadilha:** um ficheiro em `public/` "ganha" ao Worker. Um `public/rooms` taparia a tua rota `/rooms`.
+
 ---
 
 ## 6. Como tudo se liga
@@ -973,3 +1003,27 @@ Pensa no pedido acima e imagina que o cliente se enganou e mandou o body `Gostei
   - Por isso **nunca** `DROP TABLE` no `constructor`: apagava tudo **sempre** que a sala acordasse.
   - **Validar onde?** No Worker de certeza (lê o body e recusa com 400 sem incomodar o Room). No Room como segurança extra (é o dono dos dados).
   - **Devolver o id criado:** o `id` é `AUTOINCREMENT`, não o metes tu. Usa `INSERT ... RETURNING id`.
+
+- **Como tiro um campo (ex.: `author`) do objeto que vem do `request.json()`?**
+  `await request.json()` já **divide** o texto por ti: devolve um **objeto** JS. Não precisas de `split` nem de procurar texto, basta pedir o campo pelo nome.
+  Exemplo fora do projeto: uma encomenda.
+  ```ts
+  const encomenda = { cliente: "rui", produto: "café", quantidade: 2 };
+
+  // 1) ponto
+  encomenda.cliente          // "rui"
+  // 2) parênteses retos (útil quando o nome está numa variável)
+  encomenda["produto"]       // "café"
+  // 3) desestruturação: várias variáveis de uma vez
+  const { cliente, quantidade } = encomenda;   // cliente = "rui", quantidade = 2
+  // campo que não existe → undefined (não dá erro!)
+  encomenda.morada           // undefined
+  ```
+  - **Headers ≠ body:** `request.headers.get("x")` lê o **envelope** do pedido. O `author` vem dentro da **carta** (o body), por isso lê-se do objeto que o `.json()` devolveu.
+  - **TypeScript, "dados is of type unknown":** nos tipos do Worker a assinatura é `json<T>(): Promise<T>`. Se não disseres o `T`, ele fica `unknown`, que significa "pode ser qualquer coisa, por isso não te deixo mexer". `any` é o contrário: "deixo-te fazer tudo, mesmo asneiras".
+    ```ts
+    let a: any = 5;      a.toUpperCase();   // o TS aceita → rebenta ao correr
+    let u: unknown = 5;  u.toUpperCase();   // o TS recusa → protege-te
+    ```
+    Para lhe dizeres a forma: `await request.json<{ author: string; content: string }>()`, ou dás um nome ao tipo com `type Mensagem = { author: string; content: string }` e usas `request.json<Mensagem>()`. Isto **não verifica** nada em tempo de execução, só ajuda o editor. É uma **promessa tua** ao TS, por isso continuas a ter de validar.
+  - **Armadilha:** um campo em falta dá `undefined`, não dá erro. Se não validares, gravas `undefined` na base de dados (ou o `NOT NULL` rebenta lá dentro).
