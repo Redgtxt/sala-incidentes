@@ -5,7 +5,7 @@
 
 ## Onde ficámos
 
-**Última sessão: 2026-12-01.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
+**Última sessão: 2026-12-02.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
 
 - ✅ Passo 0 — setup.
 - ✅ Passo 1 — `POST /rooms` cria uma sala e devolve `{ id, url }`. Publicado em https://sala-incidentes.redgtxt.workers.dev
@@ -17,7 +17,7 @@
     Outro método → **405** com o header `Allow: GET, POST`. Caminho desconhecido → **404**.
   - Painel de testes: `public/testes.html` (servido via `assets`, secção 5). Local: `npx wrangler dev` → `/testes`. Produção: https://sala-incidentes.redgtxt.workers.dev/testes
 - 👉 **Próximo — Passo 3: WebSocket entre a página e o Durable Object** (teste: duas janelas na mesma sala veem as mesmas mensagens).
-  Começar pela **teoria** antes do código: o que é o *upgrade* HTTP → WebSocket, e porque é que o plano exige a **API de hibernação** (o WebSocket normal gasta tempo de computação enquanto a ligação estiver aberta → quota grátis).
+  Teoria: ✅ polling vs. push e o *upgrade* HTTP → WebSocket (secção 6.7, 2026-12-02). Falta: porque é que o plano exige a **API de hibernação** (o WebSocket normal gasta tempo de computação enquanto a ligação estiver aberta → quota grátis).
 
 ## Índice
 
@@ -30,6 +30,7 @@
 4. [SQLite dentro do Durable Object](#4-sqlite-dentro-do-durable-object)
 5. [Wrangler — a ferramenta de comando](#5-wrangler--a-ferramenta-de-comando)
 6. [Como tudo se liga (pedido do início ao fim)](#6-como-tudo-se-liga)
+   - 6.7 [WebSocket — a ligação que fica aberta](#67-websocket--a-ligação-que-fica-aberta)
 7. [Glossário rápido](#7-glossário-rápido)
 8. [Dúvidas que já tive](#8-dúvidas-que-já-tive)
 
@@ -753,6 +754,89 @@ Pensa no pedido acima e imagina que o cliente se enganou e mandou o body `Gostei
 
 ---
 
+## 6.7 WebSocket — a ligação que fica aberta
+
+### O problema: o HTTP só responde quando lhe perguntam
+Um servidor HTTP é como um **balcão de informações**: só fala quando alguém pergunta. Não consegue ir ter contigo para avisar de uma novidade.
+
+Exemplo fora do projeto: uma página com o **resultado de um jogo de futebol ao vivo**. Como é que a página fica a saber que houve golo?
+
+### Solução 1: polling (perguntar repetidamente)
+A página pergunta "há novidades?" a cada X segundos.
+
+```
+ página ──"há golo?"──► servidor ──"não"──► página
+ página ──"há golo?"──► servidor ──"não"──► página
+ página ──"há golo?"──► servidor ──"sim, 1-0"──► página
+```
+
+Contas com 50 pessoas a perguntar a cada 2 s:
+
+| | 1 pessoa | 50 pessoas |
+|---|---|---|
+| pedidos por minuto | 30 | **1 500** |
+| pedidos por hora | 1 800 | **90 000** |
+
+Se nessa hora houve 2 golos, quase todos os 90 000 pedidos voltaram **vazios**. É desperdício.
+
+**O compromisso do polling:**
+- perguntar **muitas vezes** → gasta recursos (e quota grátis: cada pedido conta),
+- perguntar **poucas vezes** → as novidades chegam atrasadas.
+
+Não há intervalo bom. Para coisas urgentes (um golo, um incidente), nenhum serve.
+
+### Solução 2: WebSocket (o servidor empurra)
+A ligação **fica aberta** e funciona **nos dois sentidos**. Quando há novidade, é o servidor que avisa (*push*).
+
+```
+ página ════════ ligação aberta ════════ servidor
+                                           │ (golo!)
+ página ◄──────── "1-0" ───────────────────┘
+ página ──────── "comentário" ───────────► servidor   ← também envia por aqui
+```
+
+Nada de pedidos vazios. Uma ligação por pessoa, e só passam dados quando há dados.
+
+### O hub: ninguém fala diretamente com ninguém
+Os browsers **não se ligam uns aos outros**. Ligam-se todos a um servidor central, que recebe e reencaminha (*broadcast*):
+
+```
+ pessoa A ──┐
+ pessoa B ──┼──► servidor central ──► reencaminha a mensagem para A, B e C
+ pessoa C ──┘
+```
+
+### O upgrade: começa como HTTP, vira WebSocket
+O WebSocket **não abre uma ligação de um tipo novo**. Começa com um pedido HTTP normal a pedir para mudar:
+
+```
+ cliente → GET /jogo/ws
+           Upgrade: websocket          ← "quero mudar de protocolo"
+           Connection: Upgrade
+
+ servidor → 101 Switching Protocols    ← "ok, mudámos"
+
+ (a partir daqui, a MESMA ligação fala WebSocket, nos dois sentidos)
+```
+
+**Porque é que começa como HTTP?** Para **reaproveitar tudo o que já funciona para HTTP**:
+
+| Etapa (secção 1.5) | O WebSocket herda de graça |
+|---|---|
+| DNS | o mesmo nome |
+| Porta | 443, que está aberta em qualquer rede (muitas firewalls bloqueiam portas desconhecidas) |
+| TLS | `wss://` = WebSocket cifrado, como `https://` |
+| Encaminhar | chega ao `fetch()` do Worker como qualquer pedido → podes ver o URL e validar antes de aceitar |
+
+`ws://` está para `wss://` como `http://` está para `https://`.
+
+### Armadilhas
+- **Polling não está "errado".** Para coisas que mudam pouco e não são urgentes (ex.: ver se há atualização da app uma vez por hora), é simples e chega.
+- **Ligação aberta ≠ de graça.** Enquanto está aberta, alguém do lado do servidor tem de a "segurar". Na Cloudflare isso tem custo, e é por isso que existe a **API de hibernação** (próxima secção).
+- **O `101` não é um erro nem um sucesso "normal".** É um código 1xx (informativo): significa "a conversa continua, mas noutro protocolo".
+
+---
+
 ## 7. Glossário rápido
 
 | Termo | Significado curto |
@@ -769,6 +853,10 @@ Pensa no pedido acima e imagina que o cliente se enganou e mandou o body `Gostei
 | **Single-thread** | o DO trata um pedido de cada vez → sem race conditions |
 | **Hibernação** | o DO sai da memória quando está parado; o storage fica |
 | **Migração** | entrada no `wrangler.jsonc` que regista criar/renomear/apagar classes DO |
+| **Polling** | o cliente pergunta "há novidades?" repetidamente; simples mas desperdiça pedidos |
+| **WebSocket** | ligação que fica aberta, nos dois sentidos; o servidor pode empurrar dados (*push*) |
+| **Upgrade / 101** | pedido HTTP que pede para mudar para WebSocket; o servidor aceita com `101 Switching Protocols` |
+| **Broadcast** | o servidor reencaminha uma mensagem para todos os ligados |
 | **compatibility_date** | data que fixa o comportamento do runtime para não mudares sem querer |
 
 ---
@@ -1023,3 +1111,11 @@ Pensa no pedido acima e imagina que o cliente se enganou e mandou o body `Gostei
     ```
   - **Validar `null` antes de ler campos:** `null` é JSON válido, por isso o `.json()` não rebenta, mas `dados.author` rebenta (`TypeError`). O `if (!dados)` tem de vir **antes** da linha que lê `dados.author`.
   - **Esquecer o `await`** numa chamada pelo `stub` não dá `undefined`, dá uma **Promise**. O `Response.json(promise)` envia `{}`: sem erro nenhum, só uma resposta errada (pior, porque passa despercebida).
+
+- **Porque é que não chega `GET` + `POST` para uma sala em tempo real? (2026-12-02)**
+  Com só HTTP, a janela B só sabe de mensagens novas se **perguntar** (polling). Com muita gente isso dá milhares de pedidos quase todos vazios. Se perguntar menos vezes, as mensagens chegam atrasadas. Com WebSocket a ligação fica aberta e o servidor (o DO da sala) é que avisa.
+  - O `GET` continua útil para quem **entra**: carrega o histórico e a partir daí recebe as novas pelo WebSocket.
+  - Enviar pode ser pelo próprio WebSocket, porque funciona nos dois sentidos. Não é preciso um `POST` por mensagem.
+
+- **Porque é que o WebSocket começa como pedido HTTP? (2026-12-02)**
+  Pensei só no TLS, mas é mais do que isso: reaproveita **toda** a viagem do HTTP (DNS, porta 443 que nenhuma firewall bloqueia, TLS e o encaminhamento até ao Worker). Por isso o pedido de upgrade chega ao meu `fetch()` como outro qualquer, e posso validar o id da sala antes de o passar ao DO.
