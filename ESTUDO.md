@@ -5,38 +5,19 @@
 
 ## Onde ficámos
 
-**Última sessão: 2026-11-25.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
+**Última sessão: 2026-12-01.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
 
 - ✅ Passo 0 — setup.
 - ✅ Passo 1 — `POST /rooms` cria uma sala e devolve `{ id, url }`. Publicado em https://sala-incidentes.redgtxt.workers.dev
-- ⏳ **Passo 2 — um Durable Object por sala que guarda mensagens.**
-  - ✅ Sub-passo 1: tabela desenhada (está num comentário em `src/index.ts`):
-    ```
-    id          INTEGER PRIMARY KEY AUTOINCREMENT
-    author      TEXT    NOT NULL
-    content     TEXT    NOT NULL
-    created_at  INTEGER NOT NULL
-    ```
-  - ✅ Sub-passos 2+3: na `Room`, o constructor cria a tabela (`IF NOT EXISTS`), `saveMessage` grava e `showMessageTable` devolve `[{ id, author, content, created_at }, …]` por ordem de `id`.
-  - 👉 **Próximo — sub-passo 4:** rotas no Worker (`POST`/`GET /rooms/<id>/messages`), ler o corpo JSON, rejeitar texto vazio com 400. Modelo: secção 4, "Como chamar e testar estes métodos".
-    As 3 perguntas já estão respondidas (2026-11-17):
-    1. `url.pathname.split("/")` → `["", "rooms", "<id>", "messages"]`; o id está em `[2]`. Confirmar `[1] === "rooms"` e `[3] === "messages"`, senão 404.
-    2. `env.ROOMS.idFromString(parts[2])` → objeto ID → `env.ROOMS.get(id)` dá a sala.
-    3. `idFromString("batata")` **lança um erro** → apanhar com `try/catch` e devolver **400**.
-    Feito (2026-11-24): a rota `POST` já valida o caminho e faz `idFromString` com `try/catch` → 400.
-    Falta: `env.ROOMS.get(id)`, ler o body (ver secção 6.5, "Dissecar um pedido"), validar `author`/`content`, chamar `saveMessage`, e a rota `GET`. Neste momento um `POST` válido cai no 404 do fim.
-    Limpar: o `import { log } from "node:console"` (não é usado) e a função `printVariable` / `DEBUG`.
-    Perguntas em aberto: (1) o que acontece se o body não for JSON? (2) `"   "` conta como texto vazio? (3) `POST` e `GET` partilham o início: repetir ou separar pelo método depois?
-  - Depois — sub-passo 5: testar com curl (2 mensagens voltam por ordem, outra sala não as vê) e deploy.
-
-**Sessão 2026-12-01:** criado o painel de testes `public/testes.html` (servido pelo Worker via `assets`, ver secção 5). Para testar: `npx wrangler dev` → `http://localhost:8787/testes`. Tem botões para criar sala, enviar/ler mensagens e "casos difíceis" (body não JSON, espaços, id inválido…). Pergunta pendente: o que faz `await request.json()` com o body `ola`, e que código recebe o cliente?
-
-**Sessão 2026-11-24 — demos uns passos atrás para perceber a teoria (sem código novo):**
-- Lido/escrito: secção 1.5 (caminho de um pedido: DNS → anycast → TLS → Host → isolate), início da secção 3 ("O problema que o DO resolve"), 6.5 "Dissecar um pedido", e várias dúvidas na secção 8 (localhost vs. produção, quem decide o 404, o que é um isolate, se o isolate morre depois da resposta, DO vs. C++, quando a sala ganha vida).
-- Já percebido: a Cloudflare escolhe **qual Worker** pelo nome do site, e o meu código decide **o que fazer** pelo método + caminho. Isolates diferentes não partilham memória e podem morrer a qualquer altura, por isso um array no Worker não serve para guardar mensagens.
-- Revisão do `Room` feita (ver perguntas abaixo). Arrumações sugeridas: apagar o comentário da tabela (repete o `CREATE TABLE`), mudar `showMessageTable` → `listMessages`, tipar o `exec<...>`, tirar os espaços duplos.
-- ✅ As 5 perguntas de revisão foram respondidas a 2026-11-25 (resumo na secção 8, "Memória vs. disco no `Room`"). Ideia central: **`this.x` = memória, apaga-se quando o Room dorme; tabela = disco, fica.**
-- 👉 **A seguir:** voltar ao sub-passo 4 (código da rota). Retomar com esta pergunta (ainda sem resposta): logo a seguir ao `try/catch` da rota `POST`, que linha te dá a sala a partir do `id` (que método do `env.ROOMS`)? E porque é que o `let id;` tem de ser declarado **fora** do `try`?
+- ✅ **Passo 2 — um Durable Object por sala que guarda mensagens** (fechado a 2026-12-01, testado em produção).
+  - `Room`: o constructor cria a tabela, `saveMessage` grava, `listMessages` devolve `[{ id, author, content, created_at }, …]` por ordem de `id`.
+  - Rota `/rooms/<id>/messages`: a parte comum (validar o id → 400, `env.ROOMS.get`) e depois separa pelo método:
+    `POST` → `request.json()` em `try/catch` (não é JSON → 400), `null` → 400, `author`/`content` têm de ser texto não vazio (`typeof` + `.trim()`) → 400, grava → **201**.
+    `GET` → `Response.json(await stub.listMessages())` → **200**.
+    Outro método → **405** com o header `Allow: GET, POST`. Caminho desconhecido → **404**.
+  - Painel de testes: `public/testes.html` (servido via `assets`, secção 5). Local: `npx wrangler dev` → `/testes`. Produção: https://sala-incidentes.redgtxt.workers.dev/testes
+- 👉 **Próximo — Passo 3: WebSocket entre a página e o Durable Object** (teste: duas janelas na mesma sala veem as mesmas mensagens).
+  Começar pela **teoria** antes do código: o que é o *upgrade* HTTP → WebSocket, e porque é que o plano exige a **API de hibernação** (o WebSocket normal gasta tempo de computação enquanto a ligação estiver aberta → quota grátis).
 
 ## Índice
 
@@ -1027,3 +1008,18 @@ Pensa no pedido acima e imagina que o cliente se enganou e mandou o body `Gostei
     ```
     Para lhe dizeres a forma: `await request.json<{ author: string; content: string }>()`, ou dás um nome ao tipo com `type Mensagem = { author: string; content: string }` e usas `request.json<Mensagem>()`. Isto **não verifica** nada em tempo de execução, só ajuda o editor. É uma **promessa tua** ao TS, por isso continuas a ter de validar.
   - **Armadilha:** um campo em falta dá `undefined`, não dá erro. Se não validares, gravas `undefined` na base de dados (ou o `NOT NULL` rebenta lá dentro).
+
+- **Rota `/rooms/<id>/messages`: 4xx vs. 5xx, 405, e onde pôr o código (2026-12-01)**
+  - **4xx = a culpa é do cliente** (mandou mal), **5xx = a culpa é do servidor** (o meu código falhou). Body `ola`, `null` ou sem `author` → culpa do cliente → **400**, nunca 500. Um erro não apanhado vira 500 automaticamente, e isso é mentir sobre de quem é a culpa.
+  - **404 vs. 405:** 404 = "esse caminho não existe", 405 = "o caminho existe, mas não com esse método". O 405 é um `return` no **fim** do bloco do caminho, para *qualquer* método que não trato, sem um `if` para cada um. A norma pede o header `Allow: GET, POST`.
+  - **Parte comum vs. ramo do método:** na parte comum só fica o que **todos** os métodos precisam. Pus o `request.json()` na parte comum e o `GET` (que não tem body) passou a rebentar no `catch` antes de chegar ao seu `if`.
+    ```
+    if (caminho certo)
+     ├─ comum: validar id, obter sala
+     ├─ POST → ler body, validar, gravar → 201
+     ├─ GET  → listar → 200
+     └─ resto → 405
+    return 404
+    ```
+  - **Validar `null` antes de ler campos:** `null` é JSON válido, por isso o `.json()` não rebenta, mas `dados.author` rebenta (`TypeError`). O `if (!dados)` tem de vir **antes** da linha que lê `dados.author`.
+  - **Esquecer o `await`** numa chamada pelo `stub` não dá `undefined`, dá uma **Promise**. O `Response.json(promise)` envia `{}`: sem erro nenhum, só uma resposta errada (pior, porque passa despercebida).
