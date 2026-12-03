@@ -5,7 +5,7 @@
 
 ## Onde ficámos
 
-**Última sessão: 2026-12-02.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
+**Última sessão: 2026-12-03.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
 
 - ✅ Passo 0 — setup.
 - ✅ Passo 1 — `POST /rooms` cria uma sala e devolve `{ id, url }`. Publicado em https://sala-incidentes.redgtxt.workers.dev
@@ -17,7 +17,8 @@
     Outro método → **405** com o header `Allow: GET, POST`. Caminho desconhecido → **404**.
   - Painel de testes: `public/testes.html` (servido via `assets`, secção 5). Local: `npx wrangler dev` → `/testes`. Produção: https://sala-incidentes.redgtxt.workers.dev/testes
 - 👉 **Próximo — Passo 3: WebSocket entre a página e o Durable Object** (teste: duas janelas na mesma sala veem as mesmas mensagens).
-  Teoria: ✅ polling vs. push e o *upgrade* HTTP → WebSocket (secção 6.7, 2026-12-02). Falta: porque é que o plano exige a **API de hibernação** (o WebSocket normal gasta tempo de computação enquanto a ligação estiver aberta → quota grátis).
+  Teoria: ✅ polling vs. push e *upgrade* (6.7); ✅ hibernação (6.8, 2026-12-03).
+  Código, por ordem: (1) rota `/rooms/<id>/ws` no Worker (valida id, exige `Upgrade: websocket` senão 426, `stub.fetch`) · (2) `fetch()` no `Room` com `WebSocketPair` + `acceptWebSocket` → 101 · (3) `webSocketMessage`: grava + broadcast com `getWebSockets()` · (4) teste de duas janelas no `testes.html`.
 
 ## Índice
 
@@ -31,6 +32,7 @@
 5. [Wrangler — a ferramenta de comando](#5-wrangler--a-ferramenta-de-comando)
 6. [Como tudo se liga (pedido do início ao fim)](#6-como-tudo-se-liga)
    - 6.7 [WebSocket — a ligação que fica aberta](#67-websocket--a-ligação-que-fica-aberta)
+   - 6.8 [Hibernação — o objeto dorme, a ligação fica](#68-hibernação--o-objeto-dorme-a-ligação-fica)
 7. [Glossário rápido](#7-glossário-rápido)
 8. [Dúvidas que já tive](#8-dúvidas-que-já-tive)
 
@@ -837,6 +839,63 @@ O WebSocket **não abre uma ligação de um tipo novo**. Começa com um pedido H
 
 ---
 
+## 6.8 Hibernação — o objeto dorme, a ligação fica
+
+### O problema
+Uma ligação WebSocket fica aberta horas. Se o Durable Object tiver de **estar acordado** o tempo todo para a segurar, a duração conta o tempo todo, mesmo que ninguém escreva nada. Isso gasta a quota grátis.
+
+### A ideia
+Com a **API de hibernação**, quem segura a ligação é a **Cloudflare**, não o teu objeto. Quando há silêncio, o objeto é tirado da memória e a ligação **continua aberta**. Quando chega uma mensagem, a Cloudflare acorda o objeto só para a tratar.
+
+```
+ sem hibernação:  [DO acordado ████████████████████████████]  conta tudo
+ com hibernação:  [██]  zzz…  [█]  zzz…  [██]  zzz…            conta só quando há mensagens
+```
+
+### Analogia
+Uma **receção de hotel com campainha**. Sem hibernação, o rececionista fica sentado ao balcão a noite inteira à espera. Com hibernação, vai dormir; os hóspedes continuam no hotel (as ligações), e quando alguém toca à campainha ele acorda, atende e volta a dormir.
+
+### O que muda no código
+| Sem hibernação | Com hibernação |
+|---|---|
+| `server.accept()` | `this.ctx.acceptWebSocket(server)` |
+| `server.addEventListener("message", …)` | método da classe `webSocketMessage(ws, msg)` |
+| `addEventListener("close", …)` | método `webSocketClose(ws, code, reason, wasClean)` |
+| guardar sockets num array teu | `this.ctx.getWebSockets()` (a Cloudflare guarda a lista) |
+
+### Exemplo (fora do projeto): lobby de um jogo
+```ts
+export class Lobby extends DurableObject {
+  async fetch(request: Request) {
+    const pair = new WebSocketPair();
+    const [cliente, servidor] = Object.values(pair);
+    this.ctx.acceptWebSocket(servidor);                 // a Cloudflare passa a segurar
+    return new Response(null, { status: 101, webSocket: cliente });
+  }
+
+  async webSocketMessage(ws: WebSocket, msg: string | ArrayBuffer) {
+    for (const outro of this.ctx.getWebSockets()) {     // broadcast
+      outro.send(msg);
+    }
+  }
+}
+```
+
+### O que acontece quando chega uma mensagem a um objeto a dormir
+```
+ 1. a Cloudflare recria o objeto  → o constructor CORRE OUTRA VEZ
+ 2. chama webSocketMessage(ws, msg)
+```
+A ligação em si **não** é aceite outra vez: já estava aberta desde o `acceptWebSocket`.
+
+### Armadilhas
+- **O `constructor` corre a cada despertar.** Tudo o que lá estiver tem de aguentar correr várias vezes (por isso `CREATE TABLE IF NOT EXISTS`).
+- **Variáveis da classe perdem-se.** `this.jogadores = []` fica vazio depois de dormir. Lista de ligados → `getWebSockets()`. Dados de cada ligação (ex.: o nome) → `ws.serializeAttachment({ nome })` / `ws.deserializeAttachment()`.
+- **A base de dados não guarda sockets.** O SQLite guarda *dados* (mensagens). Uma ligação aberta não é um dado que se escreva numa tabela.
+- **O upgrade passa por `stub.fetch(request)`**, não por um método RPC como `stub.guardar(...)`: é preciso devolver a `Response` `101` com o socket dentro.
+
+---
+
 ## 7. Glossário rápido
 
 | Termo | Significado curto |
@@ -1119,3 +1178,16 @@ O WebSocket **não abre uma ligação de um tipo novo**. Começa com um pedido H
 
 - **Porque é que o WebSocket começa como pedido HTTP? (2026-12-02)**
   Pensei só no TLS, mas é mais do que isso: reaproveita **toda** a viagem do HTTP (DNS, porta 443 que nenhuma firewall bloqueia, TLS e o encaminhamento até ao Worker). Por isso o pedido de upgrade chega ao meu `fetch()` como outro qualquer, e posso validar o id da sala antes de o passar ao DO.
+
+- **Com hibernação, guardo a lista de pessoas ligadas na base de dados?**
+  Não. É verdade que `this.qualquerCoisa` se perde quando o objeto dorme, mas a base de dados guarda *dados* (mensagens), não ligações abertas. A lista de ligados pede-se à Cloudflare com `this.ctx.getWebSockets()`. Dados pequenos de cada ligação (ex.: o nome) vão no próprio socket com `serializeAttachment`.
+
+- **Quando chega uma mensagem a um objeto a dormir, o que acontece primeiro?**
+  (1) A Cloudflare recria o objeto (o `constructor` corre outra vez); (2) chama `webSocketMessage`. A ligação não é aceite de novo: ficou aberta desde o `acceptWebSocket`.
+
+- **Pedido sem `Upgrade: websocket` numa rota de WebSocket: 400 ou 426?**
+  **426 Upgrade Required.** O pedido não está mal escrito (isso seria 400): está certo, mas no protocolo errado. O 426 diz "para isto, tens de mudar de protocolo". Não é um protocolo "mais recente", é **outro** (HTTP → WebSocket).
+  Exemplo (fora do projeto): um balcão só de levantamentos com senha. Chegas sem senha: o teu pedido faz sentido, só tens de ir pelo caminho certo.
+
+- **Porque é que não consigo testar o `Upgrade: websocket` com `fetch` numa página?**
+  O browser tem uma lista de **headers proibidos** (`Upgrade`, `Connection`, `Host`, `Cookie`, `Origin`, tudo o que começa por `Sec-`…). Se uma página os puser num `fetch`, o browser **tira-os sem avisar**. Serve para uma página não conseguir fingir ser outra coisa. Para testar com esses headers usa o `curl`. Para um WebSocket verdadeiro a partir do browser usa `new WebSocket(url)`: é o próprio browser que mete o `Upgrade`.

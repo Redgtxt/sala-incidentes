@@ -94,6 +94,7 @@
           <button class="small" data-case="badid">id inválido</button>
           <button class="small" data-case="badpath">caminho errado</button>
           <button class="small" data-case="other">outra sala não vê</button>
+          <button class="small" data-case="wsnoupgrade">ws sem Upgrade</button>
         </div>
       </section>
 
@@ -105,6 +106,9 @@
           </select>
           <input id="path" value="/rooms">
         </div>
+        <label for="headers">headers (um por linha, <code>Nome: valor</code>)</label>
+        <textarea id="headers" placeholder="X-Teste: 1"></textarea>
+        <div class="hint">O browser ignora em silêncio alguns headers (ex.: <code>Upgrade</code>, <code>Connection</code>, <code>Host</code>). Para esses, usa o curl que aparece na resposta.</div>
         <label for="body">body (texto tal e qual; vazio = sem body)</label>
         <textarea id="body"></textarea>
         <div class="row actions">
@@ -158,21 +162,41 @@
     return id;
   }
 
-  function curlFor(method, path, body) {
+  // Headers a page cannot set with fetch(): the browser drops them silently.
+  const FORBIDDEN = ["accept-charset", "accept-encoding", "connection", "content-length", "cookie", "date", "expect",
+    "host", "keep-alive", "origin", "referer", "te", "trailer", "transfer-encoding", "upgrade", "via"];
+  const isForbidden = (name) => {
+    const n = name.toLowerCase();
+    return FORBIDDEN.includes(n) || n.startsWith("sec-") || n.startsWith("proxy-");
+  };
+
+  // "Nome: valor" per line -> { Nome: "valor" }
+  function parseHeaders(text) {
+    const headers = {};
+    for (const line of text.split("\n")) {
+      const i = line.indexOf(":");
+      if (i <= 0) continue;
+      headers[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    }
+    return headers;
+  }
+
+  function curlFor(method, path, body, extra = {}) {
     let cmd = `curl -i -X ${method} ${location.origin}${path}`;
+    for (const [k, v] of Object.entries(extra)) cmd += ` -H '${k}: ${v}'`;
     if (body !== undefined) {
       cmd += ` -H 'Content-Type: application/json' -d '${body.replace(/'/g, "'\\''")}'`;
     }
     return cmd;
   }
 
-  async function send(method, path, body, note) {
+  async function send(method, path, body, note, extra = {}) {
     const started = performance.now();
     let status = 0, text = "";
     try {
       const res = await fetch(path, {
         method,
-        headers: body !== undefined ? { "Content-Type": "application/json" } : {},
+        headers: { ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...extra },
         body,
       });
       status = res.status;
@@ -184,11 +208,16 @@
     let pretty = text;
     let json = null;
     try { json = JSON.parse(text); pretty = JSON.stringify(json, null, 2); } catch {}
-    addEntry({ method, path, body, status, ms, pretty, note });
+    const dropped = Object.keys(extra).filter(isForbidden);
+    if (dropped.length) {
+      const warn = `atenção: o browser NÃO enviou ${dropped.join(", ")} (header proibido). Usa o curl abaixo.`;
+      note = note ? note + "\n# " + warn : warn;
+    }
+    addEntry({ method, path, body, status, ms, pretty, note, extra });
     return { status, json };
   }
 
-  function addEntry({ method, path, body, status, ms, pretty, note }) {
+  function addEntry({ method, path, body, status, ms, pretty, note, extra = {} }) {
     const log = $("log");
     log.querySelector(".empty")?.remove();
     const el = document.createElement("div");
@@ -207,13 +236,15 @@
 
     const parts = [];
     if (note) parts.push("# " + note);
+    const sent = Object.entries(extra).filter(([k]) => !isForbidden(k));
+    if (sent.length) parts.push("headers enviados: " + sent.map(([k, v]) => `${k}: ${v}`).join(", "));
     if (body !== undefined) parts.push("body enviado: " + body);
     parts.push(pretty || "(resposta sem corpo)");
     const pre = document.createElement("pre");
     pre.textContent = parts.join("\n\n");
     const curl = document.createElement("pre");
     curl.className = "curl";
-    curl.textContent = curlFor(method, path, body);
+    curl.textContent = curlFor(method, path, body, extra);
 
     el.append(header, pre, curl);
     log.prepend(el);
@@ -240,7 +271,7 @@
   $("btn-free").onclick = () => {
     const path = $("path").value.replace("{room}", roomInput.value.trim());
     const body = $("body").value;
-    send($("method").value, path, body === "" ? undefined : body);
+    send($("method").value, path, body === "" ? undefined : body, undefined, parseHeaders($("headers").value));
   };
 
   const cases = {
@@ -249,6 +280,7 @@
     missing: (id) => send("POST", messagesPath(id), JSON.stringify({ content: "sem autor" }), "esperado: 400 (falta o author)"),
     badid: () => send("POST", messagesPath("batata"), messageBody(), "esperado: 400 (id inválido)"),
     badpath: (id) => send("POST", `/rooms/${id}/mensagens`, messageBody(), "esperado: 404 (caminho não existe)"),
+    wsnoupgrade: (id) => send("GET", `/rooms/${id}/ws`, undefined, "esperado: 426 (pediu a rota de WebSocket sem fazer upgrade)"),
     other: async () => {
       const { json } = await send("POST", "/rooms", undefined, "cria uma sala nova só para este teste");
       if (json && json.id) send("GET", messagesPath(json.id), undefined, "esperado: 200 com [] (a sala nova não vê as mensagens da outra)");
