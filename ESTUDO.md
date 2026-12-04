@@ -18,6 +18,8 @@
   - Painel de testes: `public/testes.html` (servido via `assets`, secção 5). Local: `npx wrangler dev` → `/testes`. Produção: https://sala-incidentes.redgtxt.workers.dev/testes
 - 👉 **Próximo — Passo 3: WebSocket entre a página e o Durable Object** (teste: duas janelas na mesma sala veem as mesmas mensagens).
   Teoria: ✅ polling vs. push e *upgrade* (6.7); ✅ hibernação (6.8, 2026-12-03).
+  Feito: ✅ (1) rota `/ws` (426 sem upgrade) · ✅ (2) `fetch()` no `Room` → "ligado!" na consola.
+  Decisões do (3): o browser envia JSON `{ author, content }`; o broadcast devolve `{ author, content }` (sem `id`); lixo → **não fecha**, responde só a quem enviou com um erro.
   Código, por ordem: (1) rota `/rooms/<id>/ws` no Worker (valida id, exige `Upgrade: websocket` senão 426, `stub.fetch`) · (2) `fetch()` no `Room` com `WebSocketPair` + `acceptWebSocket` → 101 · (3) `webSocketMessage`: grava + broadcast com `getWebSockets()` · (4) teste de duas janelas no `testes.html`.
 
 ## Índice
@@ -1188,6 +1190,15 @@ A ligação em si **não** é aceite outra vez: já estava aberta desde o `accep
 - **Pedido sem `Upgrade: websocket` numa rota de WebSocket: 400 ou 426?**
   **426 Upgrade Required.** O pedido não está mal escrito (isso seria 400): está certo, mas no protocolo errado. O 426 diz "para isto, tens de mudar de protocolo". Não é um protocolo "mais recente", é **outro** (HTTP → WebSocket).
   Exemplo (fora do projeto): um balcão só de levantamentos com senha. Chegas sem senha: o teu pedido faz sentido, só tens de ir pelo caminho certo.
+
+- **`WebSocketPair`: porque é que devolvo o `cliente` e fico com o `servidor`?**
+  O par são **as duas pontas do mesmo fio**, como dois walkie-talkies já sintonizados: o que se diz num ouve-se no outro.
+  ```
+  browser ◄══ cliente ════════ servidor ══► o teu objeto (acceptWebSocket, send, webSocketMessage)
+              (vai na Response 101)   (fica contigo)
+  ```
+  O `cliente` vai na resposta 101 e a Cloudflare liga-o à ligação real do browser. O `servidor` fica no objeto: é por ele que recebes e envias. Se devolvesses o `servidor`, ficavas sem ponta para falar.
+  Exemplo (fora do projeto): telefone de latas. Dás uma lata ao amigo e ficas com a outra; se lhe desses a tua, ficavas sem nada.
 
 - **Porque é que não consigo testar o `Upgrade: websocket` com `fetch` numa página?**
   O browser tem uma lista de **headers proibidos** (`Upgrade`, `Connection`, `Host`, `Cookie`, `Origin`, tudo o que começa por `Sec-`…). Se uma página os puser num `fetch`, o browser **tira-os sem avisar**. Serve para uma página não conseguir fingir ser outra coisa. Para testar com esses headers usa o `curl`. Para um WebSocket verdadeiro a partir do browser usa `new WebSocket(url)`: é o próprio browser que mete o `Upgrade`.

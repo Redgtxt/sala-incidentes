@@ -18,6 +18,19 @@ export class Room extends DurableObject<Env> {
 			`);
 	}
 
+	 async fetch(request: Request) {
+		const pair = new WebSocketPair();
+		const [client,server] = Object.values(pair);
+		this.ctx.acceptWebSocket(server);
+		return new Response(null,{status: 101,webSocket: client});
+	 }
+
+	 async webSocketMessage(ws: WebSocket, msg: string | ArrayBuffer)
+	 {
+		for(const broadcast of this.ctx.getWebSockets())
+			broadcast.send(msg);
+	 }
+
 	async saveMessage(author: string,content: string)
 	{
 		this.ctx.storage.sql.exec(
@@ -68,7 +81,7 @@ export default {
 
 		//["", "rooms", "abc123", "messages"]
 		const parts = url.pathname.split("/");
-		if(parts[1] === "rooms" && parts[3] === "messages" && parts.length === 4)
+		if(parts[1] === "rooms" && parts.length === 4)
 		{
 			let id;
 			try
@@ -83,35 +96,55 @@ export default {
 			//Pegar o id da sala
 			const stub = env.ROOMS.get(id);
 			
-			if(request.method === "POST")
-				{	
-				//Returna um objeto com a informaçao body
-				let dados;
-				try
-				{
-					dados = await request.json<Dados>();
-				}
-				catch{
-					return new Response("Please use a json",{status:400})
-				}
 	
-				//BO
-				if(!dados)
-					return new Response("Must have a body",{status: 400});
-	
-				if(typeof dados.author !== "string" || dados.author.trim() === "" || typeof dados.content !== "string" || dados.content.trim() === "")
-				{
-					return new Response("Must write the author and a message",{status: 400});
+
+			if(parts[3] === "messages")
+			{
+				if(request.method === "POST")
+					{	
+					//Returna um objeto com a informaçao body
+					let dados;
+					try
+					{
+						dados = await request.json<Dados>();
+					}
+					catch{
+						return new Response("Please use a json",{status:400})
+					}
+		
+					if(!dados)
+						return new Response("Must have a body",{status: 400});
+		
+					if(typeof dados.author !== "string" || dados.author.trim() === "" || typeof dados.content !== "string" || dados.content.trim() === "")
+					{
+						return new Response("Must write the author and a message",{status: 400});
+					}
+						await stub.saveMessage(dados.author,dados.content);
+						return new Response("Message Saved",{status: 201});
 				}
-					await stub.saveMessage(dados.author,dados.content);
-					return new Response("Message Saved",{status: 201});
-			}
-			else if(request.method === "GET")
-			{				
-					return Response.json(await stub.listMessages(),{status: 200});
+				else if(request.method === "GET")
+				{				
+						return Response.json(await stub.listMessages(),{status: 200});
+				}
+				
+				return new Response("Method not allowed.",{status: 405,headers:{ Allow: "GET, POST" } });
 			}
 
-			return new Response("Method not allowed.",{status: 405,headers:{ Allow: "GET, POST" } });
+			/*
+				Confirmar que o msg é string. Se não for, mandas o erro só para o ws de quem enviou.
+				JSON.parse dentro de try/catch. Se falhar, mandas o erro só para o ws.
+				Validar o author/content. Se tiveres tempo, tira primeiro a validação do POST para uma função e reutiliza-a aqui.
+				Gravar com saveMessage.
+				Fazer o broadcast com JSON.stringify(...).
+			*/
+			if(parts[3] === "ws" && request.method === "GET")
+			{
+				if(request.headers.get("Upgrade") !== "websocket")
+					return new Response("Upgrade Required",{status: 426});
+
+				return await stub.fetch(request);
+			}
+			
 		}
 		return new Response("Not Found",{status: 404});
 	},
