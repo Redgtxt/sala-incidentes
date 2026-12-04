@@ -54,6 +54,11 @@
   .entry pre { margin: 0; padding: 10px; font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }
   .entry .curl { border-top: 1px dashed var(--line); color: var(--muted); }
   .empty { color: var(--muted); font-size: 14px; }
+  .ws-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+  .ws-dot.on { background: var(--ok); }
+  .ws-dot.wait { background: var(--warn); }
+  .status.ws-in { color: var(--ok); } .status.ws-out { color: var(--accent); } .status.ws-err { color: var(--err); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
 </style>
 </head>
 <body>
@@ -99,7 +104,29 @@
       </section>
 
       <section>
-        <h2>4 · Pedido livre</h2>
+        <h2>4 · WebSocket (tempo real)</h2>
+        <div class="row">
+          <span class="ws-dot" id="ws-dot"></span>
+          <span id="ws-state" class="hint" style="margin:0;flex:1">desligado</span>
+          <button class="primary" id="btn-ws">Ligar</button>
+        </div>
+        <div class="hint">Usa o <b>author</b> e o <b>content</b> da secção 2. O que chega por WebSocket aparece à direita com a etiqueta <code>WS ←</code>; o que envias, com <code>WS →</code>.</div>
+        <div class="row actions">
+          <button class="primary" id="btn-ws-send" disabled>Enviar mensagem</button>
+          <button id="btn-ws-window">Abrir 2.ª janela nesta sala</button>
+        </div>
+        <div class="hint" style="margin:12px 0 8px">Mensagens que o objeto deve rejeitar. Esperado: erro <b>só</b> nesta janela, a ligação fica aberta, a outra janela não recebe nada.</div>
+        <div class="row">
+          <button class="small" data-ws="notjson" disabled>não é JSON</button>
+          <button class="small" data-ws="spaces" disabled>content só com espaços</button>
+          <button class="small" data-ws="missing" disabled>falta o author</button>
+          <button class="small" data-ws="binary" disabled>bytes (não é texto)</button>
+          <button class="small" data-ws="extra" disabled>campo a mais</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>5 · Pedido livre</h2>
         <div class="row">
           <select id="method" style="width:auto">
             <option>GET</option><option selected>POST</option><option>PUT</option><option>DELETE</option>
@@ -297,12 +324,92 @@
     };
   });
 
+  // ---- WebSocket ----
+  let ws = null;
+  const WIN = Math.random().toString(36).slice(2, 6); // short tag so two windows are easy to tell apart
+
+  function addWsEntry(kind, label, text, note) {
+    const log = $("log");
+    log.querySelector(".empty")?.remove();
+    const el = document.createElement("div");
+    el.className = "entry";
+    const header = document.createElement("header");
+    const tag = document.createElement("span");
+    tag.className = "status " + kind;
+    tag.textContent = label;
+    const what = document.createElement("span");
+    what.className = "path";
+    what.textContent = ws ? `${ws.url.replace(/^wss?:\/\/[^/]+/, "")}  ·  janela ${WIN}` : `janela ${WIN}`;
+    const time = document.createElement("span");
+    time.textContent = new Date().toLocaleTimeString();
+    header.append(tag, what, time);
+    let pretty = text;
+    try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch {}
+    const pre = document.createElement("pre");
+    pre.textContent = (note ? "# " + note + "\n\n" : "") + pretty;
+    el.append(header, pre);
+    log.prepend(el);
+  }
+
+  function setWsState(state, text) {
+    $("ws-dot").className = "ws-dot " + state;
+    $("ws-state").textContent = text;
+    const on = state === "on";
+    $("btn-ws").textContent = ws ? "Desligar" : "Ligar";
+    $("btn-ws-send").disabled = !on;
+    document.querySelectorAll("[data-ws]").forEach((b) => (b.disabled = !on));
+  }
+
+  function wsConnect() {
+    const id = requireRoom();
+    if (!id) return;
+    const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/rooms/${id}/ws`;
+    ws = new WebSocket(url);
+    setWsState("wait", "a ligar…");
+    ws.onopen = () => { setWsState("on", `ligado à sala ${id.slice(0, 8)}… (janela ${WIN})`); addWsEntry("ws-in", "WS ✓", "ligação aberta (101 Switching Protocols)"); };
+    ws.onmessage = (e) => {
+      let isErr = false;
+      try { isErr = "error" in JSON.parse(e.data); } catch {}
+      addWsEntry(isErr ? "ws-err" : "ws-in", isErr ? "WS ← erro" : "WS ←", e.data);
+    };
+    ws.onclose = (e) => { addWsEntry("ws-err", "WS ✕", `ligação fechada (código ${e.code}${e.reason ? ", " + e.reason : ""})`); ws = null; setWsState("", "desligado"); };
+    ws.onerror = () => addWsEntry("ws-err", "WS ✕", "erro na ligação (vê a consola / o terminal do wrangler)");
+  }
+
+  function wsSend(data, note) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(data);
+    const shown = typeof data === "string" ? data : `(${data.byteLength} bytes binários)`;
+    addWsEntry("ws-out", "WS →", shown, note);
+  }
+
+  $("btn-ws").onclick = () => (ws ? ws.close(1000, "desligado no painel") : wsConnect());
+  $("btn-ws-send").onclick = () => wsSend(messageBody(), "esperado: chega a TODAS as janelas ligadas a esta sala (incluindo esta)");
+  $("btn-ws-window").onclick = () => {
+    const id = requireRoom();
+    if (id) window.open(`${location.pathname}?room=${id}&ws=1`, "_blank", "width=1100,height=800");
+  };
+
+  const wsCases = {
+    notjson: () => wsSend("ola", "esperado: {error} só aqui"),
+    spaces: () => wsSend(JSON.stringify({ author: "ana", content: "   " }), "esperado: {error} só aqui"),
+    missing: () => wsSend(JSON.stringify({ content: "sem autor" }), "esperado: {error} só aqui"),
+    binary: () => wsSend(new Uint8Array([1, 2, 3]), "esperado: {error} só aqui (não é string)"),
+    extra: () => wsSend(JSON.stringify({ author: $("author").value, content: $("content").value, admin: true, lixo: "xxxx" }),
+      "esperado: todas as janelas recebem só { author, content }, sem admin nem lixo"),
+  };
+  document.querySelectorAll("[data-ws]").forEach((btn) => (btn.onclick = () => wsCases[btn.dataset.ws]()));
+
   $("btn-clear").onclick = () => { $("log").innerHTML = '<div class="empty">Ainda não há pedidos.</div>'; };
   roomInput.oninput = renderRooms;
 
+  const params = new URLSearchParams(location.search);
   const saved = loadRooms();
-  if (saved.length) roomInput.value = saved[0];
+  if (params.get("room")) useRoom(params.get("room"));
+  else if (saved.length) roomInput.value = saved[0];
   renderRooms();
+  setWsState("", "desligado");
+  if (params.get("ws") === "1") wsConnect();
 </script>
 </body>
 </html>

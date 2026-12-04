@@ -5,7 +5,7 @@
 
 ## Onde ficámos
 
-**Última sessão: 2026-12-03.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
+**Última sessão: 2026-12-04.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
 
 - ✅ Passo 0 — setup.
 - ✅ Passo 1 — `POST /rooms` cria uma sala e devolve `{ id, url }`. Publicado em https://sala-incidentes.redgtxt.workers.dev
@@ -18,7 +18,9 @@
   - Painel de testes: `public/testes.html` (servido via `assets`, secção 5). Local: `npx wrangler dev` → `/testes`. Produção: https://sala-incidentes.redgtxt.workers.dev/testes
 - 👉 **Próximo — Passo 3: WebSocket entre a página e o Durable Object** (teste: duas janelas na mesma sala veem as mesmas mensagens).
   Teoria: ✅ polling vs. push e *upgrade* (6.7); ✅ hibernação (6.8, 2026-12-03).
-  Feito: ✅ (1) rota `/ws` (426 sem upgrade) · ✅ (2) `fetch()` no `Room` → "ligado!" na consola.
+  Feito: ✅ (1) rota `/ws` (426 sem upgrade) · ✅ (2) `fetch()` no `Room` → "ligado!" na consola · ✅ (3) `webSocketMessage` (2026-12-04): valida (não-string / JSON inválido / `eMensagemValida`) → `sendError` só para quem enviou; `await saveMessage` **antes** do broadcast; broadcast só de `{ author, content }`. Testado em local com 2 clientes.
+  Painel: secção **4 · WebSocket** no `testes.html` (Ligar → Enviar; "Abrir 2.ª janela nesta sala" abre outra janela já ligada; botões de mensagens más).
+  **Próxima sessão:** (4) fazer o teste das duas janelas em local e em produção (`npx wrangler deploy`) → se passar, Passo 3 ✅ no plano · apagar o comentário de passos que ficou na rota `/ws` · responder: o que muda o `dados is Dados` (type guard) em vez de `boolean`? → depois vai para o caderno.
   Decisões do (3): o browser envia JSON `{ author, content }`; o broadcast devolve `{ author, content }` (sem `id`); lixo → **não fecha**, responde só a quem enviou com um erro.
   Código, por ordem: (1) rota `/rooms/<id>/ws` no Worker (valida id, exige `Upgrade: websocket` senão 426, `stub.fetch`) · (2) `fetch()` no `Room` com `WebSocketPair` + `acceptWebSocket` → 101 · (3) `webSocketMessage`: grava + broadcast com `getWebSockets()` · (4) teste de duas janelas no `testes.html`.
 
@@ -35,6 +37,7 @@
 6. [Como tudo se liga (pedido do início ao fim)](#6-como-tudo-se-liga)
    - 6.7 [WebSocket — a ligação que fica aberta](#67-websocket--a-ligação-que-fica-aberta)
    - 6.8 [Hibernação — o objeto dorme, a ligação fica](#68-hibernação--o-objeto-dorme-a-ligação-fica)
+   - 6.9 [Validar num só sítio — função reutilizável e type guard](#69-validar-num-só-sítio--função-reutilizável-e-type-guard)
 7. [Glossário rápido](#7-glossário-rápido)
 8. [Dúvidas que já tive](#8-dúvidas-que-já-tive)
 
@@ -895,6 +898,43 @@ A ligação em si **não** é aceite outra vez: já estava aberta desde o `accep
 - **Variáveis da classe perdem-se.** `this.jogadores = []` fica vazio depois de dormir. Lista de ligados → `getWebSockets()`. Dados de cada ligação (ex.: o nome) → `ws.serializeAttachment({ nome })` / `ws.deserializeAttachment()`.
 - **A base de dados não guarda sockets.** O SQLite guarda *dados* (mensagens). Uma ligação aberta não é um dado que se escreva numa tabela.
 - **O upgrade passa por `stub.fetch(request)`**, não por um método RPC como `stub.guardar(...)`: é preciso devolver a `Response` `101` com o socket dentro.
+
+---
+
+## 6.9 Validar num só sítio — função reutilizável e *type guard*
+
+### A ideia
+Se a mesma verificação aparece em dois sítios (POST e WebSocket), copiar é pedir problemas: corrige-se num e esquece-se o outro. Tira-se para **uma função** e chamam-na os dois (DRY — *don't repeat yourself*).
+
+### Exemplo fora do projeto (um formulário de registo)
+```ts
+type Utilizador = { email: string; idade: number };
+
+function eUtilizadorValido(x: unknown): x is Utilizador {
+  if (typeof x !== "object" || x === null) return false;
+  const u = x as Record<string, unknown>;
+  return typeof u.email === "string" && u.email.includes("@")
+      && typeof u.idade === "number" && u.idade >= 18;
+}
+
+const dados: unknown = JSON.parse(texto);
+if (!eUtilizadorValido(dados)) { /* erro */ return; }
+dados.email;   // aqui o TypeScript já sabe que é Utilizador
+```
+
+### O que é novo aqui
+- **`x is Utilizador`** (*type guard*): a função devolve `boolean`, mas diz também ao TypeScript "se devolveu `true`, o valor passa a ter este tipo". Sem isto, tinhas de repetir `as`.
+- **`unknown`** em vez de `any`: obriga a verificar antes de usar. É o tipo certo para dados que vêm de fora (JSON da rede).
+- **Verificar `null` antes de aceder a propriedades**: `typeof null === "object"`, e `null.email` rebenta.
+- A função **só decide** (true/false). Quem a chama é que sabe responder: o POST devolve `Response` 400, o WebSocket usa `sendError`.
+
+```
+ POST ─────┐
+           ├──► eValido(dados)? ──não──► cada um responde ao seu modo
+ WebSocket ┘            │sim
+                        ▼
+                   saveMessage
+```
 
 ---
 
