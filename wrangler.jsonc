@@ -15,14 +15,17 @@
 			"tag": "v1"
 		}
 	],
+	
 	"durable_objects": {
 		"bindings": [
 			{
+				
 				"class_name": "Room",
 				"name": "ROOMS"
 			}
 		]
 	},
+	"ai": { "binding": "AI" },
 	"observability": {
 		"enabled": true
 	},
