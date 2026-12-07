@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { error } from "node:console";
 
 
 type Dados = {author: string,content: string};
@@ -6,7 +7,7 @@ type Dados = {author: string,content: string};
 const MAX_AUTHOR = 50;
 const MAX_CONTENT = 500;
 
-function eMensagemValida(dados: unknown): dados is Dados
+function eValidMessage(dados: unknown): dados is Dados
 {
 	if(typeof dados !== "object" || dados === null)
 		return false;
@@ -42,12 +43,14 @@ export class Room extends DurableObject<Env> {
 		const pair = new WebSocketPair();
 		const [client,server] = Object.values(pair);
 		this.ctx.acceptWebSocket(server);
+		const messages = await this.listMessages();
+		server.send(JSON.stringify({type: "history",messages}));
 		return new Response(null,{status: 101,webSocket: client});
 	 }
 
 	sendError(ws: WebSocket,msg: string)
 	 {
-		ws.send(JSON.stringify({error: msg}));
+		ws.send(JSON.stringify({type: "error",error: msg}));
 	 }
 
 
@@ -66,23 +69,25 @@ export class Room extends DurableObject<Env> {
 			return this.sendError(ws,"Must be a json");
 		}
 
-		if(!eMensagemValida(data))
+		if(!eValidMessage(data))
 			return this.sendError(ws,"Must write the author and a message");
 
-		await this.saveMessage(data.author,data.content);
-		const payload = JSON.stringify({author: data.author,content: data.content});
+		const saved = await this.saveMessage(data.author,data.content);
+		const newMessage = {type: "newMessage", ...saved};
+		const payload = JSON.stringify(newMessage);
 		for(const broadcast of this.ctx.getWebSockets())
 		{
 			broadcast.send(payload);
+			
 		}
 	 }
 
 	async saveMessage(author: string,content: string)
 	{
-		this.ctx.storage.sql.exec(
-			"INSERT INTO messages (author,content,created_at)  VALUES(?,?,?)",
+		return this.ctx.storage.sql.exec(
+			"INSERT INTO messages (author,content,created_at)  VALUES(?,?,?) RETURNING *",
 			author,content,Date.now()
-		);
+		).one();
 	}
 
 	async listMessages()
@@ -155,7 +160,7 @@ export default {
 						return new Response("Please use a json",{status:400})
 					}
 		
-					if(!eMensagemValida(dados))
+					if(!eValidMessage(dados))
 						return new Response("Must write the author and a message",{status: 400});
 					await stub.saveMessage(dados.author,dados.content);
 					return new Response("Message Saved",{status: 201});

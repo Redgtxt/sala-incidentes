@@ -368,9 +368,17 @@
     setWsState("wait", "a ligar…");
     ws.onopen = () => { setWsState("on", `ligado à sala ${id.slice(0, 8)}… (janela ${WIN})`); addWsEntry("ws-in", "WS ✓", "ligação aberta (101 Switching Protocols)"); };
     ws.onmessage = (e) => {
-      let isErr = false;
-      try { isErr = "error" in JSON.parse(e.data); } catch {}
-      addWsEntry(isErr ? "ws-err" : "ws-in", isErr ? "WS ← erro" : "WS ←", e.data);
+      let m = null;
+      try { m = JSON.parse(e.data); } catch {}
+      const type = m && m.type;
+      if (type === "error") return addWsEntry("ws-err", "WS ← error", e.data, "esperado: só nesta janela");
+      if (type === "history") {
+        const list = Array.isArray(m.messages) ? m.messages : Array.isArray(m.history) ? m.history : null;
+        const note = list ? `${list.length} mensagem(ns) antiga(s), por ordem de id` : "⚠ não encontrei a lista (campo messages?)";
+        return addWsEntry("ws-in", "WS ← history", e.data, note);
+      }
+      if (type === "newMessage") return addWsEntry("ws-in", "WS ← newMessage", e.data, "esperado: em todas as janelas, com id e created_at");
+      addWsEntry("ws-err", "WS ← ?", e.data, "⚠ mensagem sem type conhecido");
     };
     ws.onclose = (e) => { addWsEntry("ws-err", "WS ✕", `ligação fechada (código ${e.code}${e.reason ? ", " + e.reason : ""})`); ws = null; setWsState("", "desligado"); };
     ws.onerror = () => addWsEntry("ws-err", "WS ✕", "erro na ligação (vê a consola / o terminal do wrangler)");
@@ -396,7 +404,7 @@
     missing: () => wsSend(JSON.stringify({ content: "sem autor" }), "esperado: {error} só aqui"),
     binary: () => wsSend(new Uint8Array([1, 2, 3]), "esperado: {error} só aqui (não é string)"),
     extra: () => wsSend(JSON.stringify({ author: $("author").value, content: $("content").value, admin: true, lixo: "xxxx" }),
-      "esperado: todas as janelas recebem só { author, content }, sem admin nem lixo"),
+      "esperado: todas as janelas recebem newMessage sem admin nem lixo"),
   };
   document.querySelectorAll("[data-ws]").forEach((btn) => (btn.onclick = () => wsCases[btn.dataset.ws]()));
 
