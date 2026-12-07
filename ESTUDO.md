@@ -5,7 +5,7 @@
 
 ## Onde ficámos
 
-**Última sessão: 2026-12-04.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
+**Última sessão: 2026-12-07.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
 
 - ✅ Passo 0 — setup.
 - ✅ Passo 1 — `POST /rooms` cria uma sala e devolve `{ id, url }`. Publicado em https://sala-incidentes.redgtxt.workers.dev
@@ -16,7 +16,9 @@
     `GET` → `Response.json(await stub.listMessages())` → **200**.
     Outro método → **405** com o header `Allow: GET, POST`. Caminho desconhecido → **404**.
   - Painel de testes: `public/testes.html` (servido via `assets`, secção 5). Local: `npx wrangler dev` → `/testes`. Produção: https://sala-incidentes.redgtxt.workers.dev/testes
-- 👉 **Próximo — Passo 3: WebSocket entre a página e o Durable Object** (teste: duas janelas na mesma sala veem as mesmas mensagens).
+- 👉 **Próximo — Passo 4: reconexão** (teste: fechas uma janela, voltas, e a cronologia está lá).
+  Pendente do Passo 3: responder à experiência `let data: unknown` + `boolean` vs `dados is Dados` (que erro aparece na linha do `saveMessage` e porquê) · pensar se `request.json<Dados>()` diz a verdade antes de validar.
+- ✅ **Passo 3 — WebSocket entre a página e o Durable Object** (fechado a 2026-12-07; teste das duas janelas em local e em produção: B recebe o que A envia, o erro só volta a quem enviou, a mensagem fica gravada).
   Teoria: ✅ polling vs. push e *upgrade* (6.7); ✅ hibernação (6.8, 2026-12-03).
   Feito: ✅ (1) rota `/ws` (426 sem upgrade) · ✅ (2) `fetch()` no `Room` → "ligado!" na consola · ✅ (3) `webSocketMessage` (2026-12-04): valida (não-string / JSON inválido / `eMensagemValida`) → `sendError` só para quem enviou; `await saveMessage` **antes** do broadcast; broadcast só de `{ author, content }`. Testado em local com 2 clientes.
   Painel: secção **4 · WebSocket** no `testes.html` (Ligar → Enviar; "Abrir 2.ª janela nesta sala" abre outra janela já ligada; botões de mensagens más).
