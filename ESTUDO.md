@@ -18,13 +18,13 @@
   - Painel de testes: `public/testes.html` (servido via `assets`, secção 5). Local: `npx wrangler dev` → `/testes`. Produção: https://sala-incidentes.redgtxt.workers.dev/testes
 - ✅ **Passo 3 — WebSocket entre a página e o Durable Object** (fechado a 2026-12-07; teste das duas janelas em local e em produção).
   Rota `/rooms/<id>/ws` (426 sem upgrade) → `stub.fetch` → `Room.fetch()` com `WebSocketPair` + `acceptWebSocket` → 101. `webSocketMessage`: valida (não-string / JSON inválido / `eValidMessage`) → erro só a quem enviou; grava **antes** do broadcast. Teoria: 6.7, 6.8, 6.9.
-- 🟡 **Passo 4 — reconexão** (teste: fechas uma janela, voltas, e a cronologia está lá). **Testado em local a 2026-12-07; falta deploy + teste em produção → ✅ no plano.**
+- ✅ **Passo 4 — reconexão** (fechado a 2026-12-07; testado em produção: A envia 2 mensagens e sai, B entra e recebe `history` com as 2).
   Protocolo do WebSocket (servidor → browser), sempre com `type` (6.10):
   `{ type: "history", messages: [ {id, author, content, created_at}, … ] }` — enviado no `Room.fetch()` logo a seguir ao `acceptWebSocket` (*snapshot + subscribe*, sem buraco).
   `{ type: "newMessage", id, author, content, created_at }` — broadcast; `saveMessage` usa `INSERT … RETURNING *` + `.one()`.
   `{ type: "error", error }` — só para quem enviou.
   Reconexão automática na página (backoff) fica para o Passo 7, na página de chat a sério.
-- 👉 **Depois — Passo 5: `/resumo` com Workers AI.**
+- 👉 **Próximo — Passo 5: `/resumo` com Workers AI.**
   Pendentes: experiência `let data: unknown` + `boolean` vs `dados is Dados` (que erro aparece e porquê) · `request.json<Dados>()` diz a verdade antes de validar?
 
 ## Índice
