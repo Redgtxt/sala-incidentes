@@ -16,15 +16,16 @@
     `GET` → `Response.json(await stub.listMessages())` → **200**.
     Outro método → **405** com o header `Allow: GET, POST`. Caminho desconhecido → **404**.
   - Painel de testes: `public/testes.html` (servido via `assets`, secção 5). Local: `npx wrangler dev` → `/testes`. Produção: https://sala-incidentes.redgtxt.workers.dev/testes
-- 👉 **Próximo — Passo 4: reconexão** (teste: fechas uma janela, voltas, e a cronologia está lá).
-  Pendente do Passo 3: responder à experiência `let data: unknown` + `boolean` vs `dados is Dados` (que erro aparece na linha do `saveMessage` e porquê) · pensar se `request.json<Dados>()` diz a verdade antes de validar.
-- ✅ **Passo 3 — WebSocket entre a página e o Durable Object** (fechado a 2026-12-07; teste das duas janelas em local e em produção: B recebe o que A envia, o erro só volta a quem enviou, a mensagem fica gravada).
-  Teoria: ✅ polling vs. push e *upgrade* (6.7); ✅ hibernação (6.8, 2026-12-03).
-  Feito: ✅ (1) rota `/ws` (426 sem upgrade) · ✅ (2) `fetch()` no `Room` → "ligado!" na consola · ✅ (3) `webSocketMessage` (2026-12-04): valida (não-string / JSON inválido / `eMensagemValida`) → `sendError` só para quem enviou; `await saveMessage` **antes** do broadcast; broadcast só de `{ author, content }`. Testado em local com 2 clientes.
-  Painel: secção **4 · WebSocket** no `testes.html` (Ligar → Enviar; "Abrir 2.ª janela nesta sala" abre outra janela já ligada; botões de mensagens más).
-  **Próxima sessão:** (4) fazer o teste das duas janelas em local e em produção (`npx wrangler deploy`) → se passar, Passo 3 ✅ no plano · apagar o comentário de passos que ficou na rota `/ws` · responder: o que muda o `dados is Dados` (type guard) em vez de `boolean`? → depois vai para o caderno.
-  Decisões do (3): o browser envia JSON `{ author, content }`; o broadcast devolve `{ author, content }` (sem `id`); lixo → **não fecha**, responde só a quem enviou com um erro.
-  Código, por ordem: (1) rota `/rooms/<id>/ws` no Worker (valida id, exige `Upgrade: websocket` senão 426, `stub.fetch`) · (2) `fetch()` no `Room` com `WebSocketPair` + `acceptWebSocket` → 101 · (3) `webSocketMessage`: grava + broadcast com `getWebSockets()` · (4) teste de duas janelas no `testes.html`.
+- ✅ **Passo 3 — WebSocket entre a página e o Durable Object** (fechado a 2026-12-07; teste das duas janelas em local e em produção).
+  Rota `/rooms/<id>/ws` (426 sem upgrade) → `stub.fetch` → `Room.fetch()` com `WebSocketPair` + `acceptWebSocket` → 101. `webSocketMessage`: valida (não-string / JSON inválido / `eValidMessage`) → erro só a quem enviou; grava **antes** do broadcast. Teoria: 6.7, 6.8, 6.9.
+- 🟡 **Passo 4 — reconexão** (teste: fechas uma janela, voltas, e a cronologia está lá). **Testado em local a 2026-12-07; falta deploy + teste em produção → ✅ no plano.**
+  Protocolo do WebSocket (servidor → browser), sempre com `type` (6.10):
+  `{ type: "history", messages: [ {id, author, content, created_at}, … ] }` — enviado no `Room.fetch()` logo a seguir ao `acceptWebSocket` (*snapshot + subscribe*, sem buraco).
+  `{ type: "newMessage", id, author, content, created_at }` — broadcast; `saveMessage` usa `INSERT … RETURNING *` + `.one()`.
+  `{ type: "error", error }` — só para quem enviou.
+  Reconexão automática na página (backoff) fica para o Passo 7, na página de chat a sério.
+- 👉 **Depois — Passo 5: `/resumo` com Workers AI.**
+  Pendentes: experiência `let data: unknown` + `boolean` vs `dados is Dados` (que erro aparece e porquê) · `request.json<Dados>()` diz a verdade antes de validar?
 
 ## Índice
 
@@ -40,6 +41,7 @@
    - 6.7 [WebSocket — a ligação que fica aberta](#67-websocket--a-ligação-que-fica-aberta)
    - 6.8 [Hibernação — o objeto dorme, a ligação fica](#68-hibernação--o-objeto-dorme-a-ligação-fica)
    - 6.9 [Validar num só sítio — função reutilizável e type guard](#69-validar-num-só-sítio--função-reutilizável-e-type-guard)
+   - 6.10 [Quem entra recebe o histórico — snapshot + subscribe e mensagens com `type`](#610-quem-entra-recebe-o-histórico--snapshot--subscribe-e-mensagens-com-type)
 7. [Glossário rápido](#7-glossário-rápido)
 8. [Dúvidas que já tive](#8-dúvidas-que-já-tive)
 
@@ -940,6 +942,69 @@ dados.email;   // aqui o TypeScript já sabe que é Utilizador
 
 ---
 
+## 6.10 Quem entra recebe o histórico — *snapshot + subscribe* e mensagens com `type`
+
+### A ideia
+Quem se liga a meio tem de ver **o passado** (histórico) e **o presente** (mensagens novas), sem buracos entre os dois. O truque é dar a fotografia e começar a enviar as novidades **no mesmo passo**, sem nada pelo meio.
+
+### O buraco (se fizeres em dois pedidos separados)
+```
+B: GET /historico ──► recebe [m1, m2]
+A: envia m3 ──────► broadcast para quem está ligado (B ainda não está)
+B: liga WebSocket ─► só recebe m4, m5…        ❌ m3 perdeu-se
+```
+
+### Sem buraco (tudo dentro do objeto, que trata um evento de cada vez)
+```
+B liga ──► objeto: 1) aceita a ligação   (a partir daqui recebe broadcasts)
+                   2) lê o histórico      (SQL síncrono, sem await de rede)
+                   3) envia o histórico
+           nenhum outro evento entra entre 1, 2 e 3
+```
+
+### Exemplo fora do projeto (um placar de futebol ao vivo)
+Abres a app a meio do jogo. O servidor manda primeiro `{ type: "estado", golos: [...] }` com tudo o que já aconteceu, e depois cada golo novo como `{ type: "golo", minuto: 67, ... }`. Se a app pedisse o estado por HTTP e só depois abrisse o WebSocket, um golo marcado nesse intervalo nunca aparecia.
+
+### Mensagens com `type` (protocolo / *discriminated union*)
+Quando pelo mesmo canal chegam coisas diferentes, cada mensagem diz **o que é** num campo comum:
+```js
+{ type: "estado",  valor: "a caminho" }
+{ type: "posicao", lat: 38.72, lng: -9.14 }
+{ type: "erro",    mensagem: "Pagamento recusado" }
+
+switch (m.type) { case "estado": … case "posicao": … case "erro": … }
+```
+- Sem `type`, a página adivinha pelos campos (`if (m.lat)…`) e parte-se quando os campos mudam.
+- O nome do `type` é um **substantivo** (o que a mensagem é), não um verbo (`getX`, `receiveX`): tem de fazer sentido para quem envia **e** para quem recebe.
+- **Não é uma state machine.** Uma state machine tem estados e transições (semáforo: verde → amarelo → vermelho). Aqui cada mensagem é independente; o `type` só diz a forma.
+
+### `INSERT … RETURNING` — saber o que a base de dados criou
+O `id` (AUTOINCREMENT) só existe depois de gravar. Em vez de um segundo `SELECT`:
+```sql
+INSERT INTO encomendas (cliente, total) VALUES (?, ?) RETURNING *;
+-- devolve { id: 42, cliente: "rui", total: 25.5 }
+```
+- O `RETURNING` faz parte do **texto SQL** (1.º argumento). Os argumentos seguintes são só os valores dos `?` — é isso que impede SQL injection.
+- Nos Durable Objects: `sql.exec(...).one()` devolve a única linha (lança erro se não vier exatamente uma).
+- Bónus: a mensagem que chega em tempo real fica **igual** à do histórico (com `id` e `created_at`). Útil para mostrar a hora e para montar uma cronologia.
+
+### Spread `{ ...x }` vs campo `{ campo: x }`
+```js
+const enc = { id: 42, cliente: "rui" };
+{ type: "nova", ...enc }        // { type, id, cliente }        → campos de enc AO LADO
+{ type: "lista", itens: [a, b] } // { type, itens: [a, b] }      → a lista LÁ DENTRO
+
+const frutas = ["maçã", "pera"];
+{ type: "lista", ...frutas }    // { "0": "maçã", "1": "pera", type } ❌ índices viram chaves
+{ frutas }                       // atalho para { frutas: frutas }
+```
+
+### Armadilhas
+- O TypeScript **não apanha** o spread de um array para um objeto: é JavaScript válido. Só um teste mostra que o browser não recebeu a lista.
+- `JSON.stringify({ type: obj.type })` envia **só** o type. Se o objeto já está montado, passa-o inteiro: `JSON.stringify(obj)`.
+
+---
+
 ## 7. Glossário rápido
 
 | Termo | Significado curto |
@@ -960,6 +1025,10 @@ dados.email;   // aqui o TypeScript já sabe que é Utilizador
 | **WebSocket** | ligação que fica aberta, nos dois sentidos; o servidor pode empurrar dados (*push*) |
 | **Upgrade / 101** | pedido HTTP que pede para mudar para WebSocket; o servidor aceita com `101 Switching Protocols` |
 | **Broadcast** | o servidor reencaminha uma mensagem para todos os ligados |
+| **Snapshot + subscribe** | dar o estado atual e começar a enviar mudanças no mesmo passo, sem buraco entre os dois |
+| **Discriminated union** | vários formatos de mensagem distinguidos por um campo comum (ex.: `type`) |
+| **`RETURNING`** | faz um `INSERT` devolver a linha criada (com o `id`) |
+| **Spread (`...`)** | copia os campos de um objeto (ou elementos de um array) para dentro de outro |
 | **compatibility_date** | data que fixa o comportamento do runtime para não mudares sem querer |
 
 ---
@@ -1244,3 +1313,12 @@ dados.email;   // aqui o TypeScript já sabe que é Utilizador
 
 - **Porque é que não consigo testar o `Upgrade: websocket` com `fetch` numa página?**
   O browser tem uma lista de **headers proibidos** (`Upgrade`, `Connection`, `Host`, `Cookie`, `Origin`, tudo o que começa por `Sec-`…). Se uma página os puser num `fetch`, o browser **tira-os sem avisar**. Serve para uma página não conseguir fingir ser outra coisa. Para testar com esses headers usa o `curl`. Para um WebSocket verdadeiro a partir do browser usa `new WebSocket(url)`: é o próprio browser que mete o `Upgrade`.
+
+- **Mensagens com 3 `type` diferentes: é uma state machine? (2026-12-07)**
+  Não. Uma state machine tem estados e regras sobre o que vem a seguir (semáforo). Um protocolo com `type` só diz a forma de cada mensagem; elas não dependem umas das outras. Em TypeScript chama-se *discriminated union*.
+
+- **Que nome dar ao `type`? `getHistory`, `receiveMessage`? (2026-12-07)**
+  Um substantivo que diga o que a mensagem **é**: `history`, `newMessage`, `error`. `getHistory` parece um pedido do cliente e `receiveMessage` descreve o que faz quem recebe; o nome tem de servir aos dois lados.
+
+- **Onde ponho o `RETURNING`? (2026-12-07)**
+  Dentro da string SQL, no fim do `INSERT`. Pus como argumento a seguir aos valores e o SQLite tratou-o como um 4.º valor para 3 `?`. E é preciso `return` antes do `sql.exec(...).one()`, senão a função devolve `void` (o TypeScript avisou: não se pode fazer spread de `void`).
