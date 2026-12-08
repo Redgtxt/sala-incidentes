@@ -131,6 +131,7 @@
         <div class="row">
           <button id="btn-incident">Carregar incidente de exemplo (5 mensagens)</button>
           <button class="primary" id="btn-summary">Pedir resumo (POST)</button>
+          <button class="primary" id="btn-postmortem">Pedir postmortem (POST)</button>
         </div>
         <div class="hint">Depois do resumo, compara com as mensagens do exemplo: cada facto do resumo tem de estar numa delas. Nada de causas, nomes ou horas que ninguém escreveu.</div>
         <div class="hint" style="margin:12px 0 8px">Casos que não gastam quota:</div>
@@ -452,6 +453,12 @@
     const id = requireRoom();
     if (id) send("POST", summaryPath(id), undefined,
       `esperado: 201 com a mensagem do bot (author "${BOT_AUTHOR}"); 409 se a sala não tiver mensagens. Demora alguns segundos.`);
+  };
+
+  $("btn-postmortem").onclick = () => {
+    const id = requireRoom();
+    if (id) send("POST", `/rooms/${id}/postmortem`, undefined,
+      'esperado: 201 com a mensagem do bot (author "🤖 postmortem"). Verifica: a causa vem como "Hypothesis:" com "Evidence:" (quem disse o quê), e as ações só têm dono se alguém o disse.');
   };
 
   const sumCases = {
