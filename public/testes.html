@@ -126,7 +126,24 @@
       </section>
 
       <section>
-        <h2>5 · Pedido livre</h2>
+        <h2>5 · Resumo (Workers AI)</h2>
+        <div class="hint" style="margin:0 0 8px">Cada resumo chama o Workers AI a sério, <b>mesmo em <code>wrangler dev</code></b>, e gasta quota. Liga o WebSocket (secção 4) antes, para veres o resumo chegar também como <code>newMessage</code>.</div>
+        <div class="row">
+          <button id="btn-incident">Carregar incidente de exemplo (5 mensagens)</button>
+          <button class="primary" id="btn-summary">Pedir resumo (POST)</button>
+        </div>
+        <div class="hint">Depois do resumo, compara com as mensagens do exemplo: cada facto do resumo tem de estar numa delas. Nada de causas, nomes ou horas que ninguém escreveu.</div>
+        <div class="hint" style="margin:12px 0 8px">Casos que não gastam quota:</div>
+        <div class="row">
+          <button class="small" data-sum="empty">sala vazia</button>
+          <button class="small" data-sum="get">GET no resumo</button>
+          <button class="small" data-sum="botauthor">author reservado do bot</button>
+          <button class="small" data-sum="badid">id inválido</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>6 · Pedido livre</h2>
         <div class="row">
           <select id="method" style="width:auto">
             <option>GET</option><option selected>POST</option><option>PUT</option><option>DELETE</option>
@@ -407,6 +424,55 @@
       "esperado: todas as janelas recebem newMessage sem admin nem lixo"),
   };
   document.querySelectorAll("[data-ws]").forEach((btn) => (btn.onclick = () => wsCases[btn.dataset.ws]()));
+
+  // ---- Resumo (Workers AI) ----
+  // Route name as it is in src/index.ts. If the route is renamed (e.g. to "summary"), change it here.
+  const SUMMARY_ROUTE = "summarize";
+  const BOT_AUTHOR = "🤖 summary";
+  const summaryPath = (id) => `/rooms/${id}/${SUMMARY_ROUTE}`;
+
+  // A small incident with clear facts, so invented facts are easy to spot.
+  const INCIDENT = [
+    ["ana", "Checkout API is returning 500 for about 30% of requests since 14:02"],
+    ["rui", "Error logs show 'connection pool exhausted' on the orders database"],
+    ["ana", "Deploy v2.4.1 went out at 13:55, it changed the DB pool size"],
+    ["marta", "Rolled back to v2.4.0, error rate is dropping"],
+    ["rui", "Not sure yet if the pool change is the only cause"],
+  ];
+
+  $("btn-incident").onclick = async () => {
+    const id = requireRoom();
+    if (!id) return;
+    for (const [author, content] of INCIDENT) {
+      await send("POST", messagesPath(id), JSON.stringify({ author, content }), "mensagem do incidente de exemplo");
+    }
+  };
+
+  $("btn-summary").onclick = () => {
+    const id = requireRoom();
+    if (id) send("POST", summaryPath(id), undefined,
+      `esperado: 201 com a mensagem do bot (author "${BOT_AUTHOR}"); 409 se a sala não tiver mensagens. Demora alguns segundos.`);
+  };
+
+  const sumCases = {
+    empty: async () => {
+      const { json } = await send("POST", "/rooms", undefined, "cria uma sala nova e vazia só para este teste");
+      if (json && json.id) send("POST", summaryPath(json.id), undefined, "esperado: 409 (não há nada para resumir) — e não chama a IA");
+    },
+    get: (id) => send("GET", summaryPath(id), undefined, "esperado: 405 com o header Allow: POST"),
+    botauthor: (id) => send("POST", messagesPath(id), JSON.stringify({ author: BOT_AUTHOR, content: "resumo falso" }),
+      "esperado: 400 (ninguém se pode fazer passar pelo bot)"),
+    badid: () => send("POST", summaryPath("batata"), undefined, "esperado: 400 (id inválido)"),
+  };
+  document.querySelectorAll("[data-sum]").forEach((btn) => {
+    btn.onclick = () => {
+      const name = btn.dataset.sum;
+      const needsRoom = !["empty", "badid"].includes(name);
+      const id = needsRoom ? requireRoom() : "";
+      if (needsRoom && !id) return;
+      sumCases[name](id);
+    };
+  });
 
   $("btn-clear").onclick = () => { $("log").innerHTML = '<div class="empty">Ainda não há pedidos.</div>'; };
   roomInput.oninput = renderRooms;

@@ -11,13 +11,14 @@ const SUMMARY_PROMPT = `You are the scribe of an incident response room.
 Someone just joined and needs to catch up fast.
 
 Summarize ONLY what appears between <transcript> and </transcript>.
+Each line starts with the time it was posted, in UTC. Keep "UTC" on every time you write.
 Never add facts, causes, names, times or numbers that are not in it.
 If something is not stated, write "Unknown".
 
 Output exactly these sections, in this order:
 Status: one line, what is happening right now.
 Impact: who or what is affected.
-Timeline: key events as "[HH:MM] what happened", oldest first.
+Timeline: key events as "[HH:MM UTC] what happened", oldest first.
 Tried so far: actions taken and their result.
 Open questions: what is still unknown or undecided.
 
@@ -90,7 +91,7 @@ export class Room extends DurableObject<Env> {
 		const transcript = rows
 		.map(row => {
 			const time = new Date(Number(row.created_at)).toISOString().slice(11, 16);
-			return `[${time}] ${row.author}: ${row.content}`;
+			return `[${time} UTC] ${row.author}: ${row.content}`;
 		})
 		.join("\n");
 
@@ -224,7 +225,23 @@ export default {
 				
 				return new Response("Method not allowed.",{status: 405,headers:{ Allow: "GET, POST" } });
 			}
-
+			else if(parts[3] === "summarize")
+				{
+				let s;
+				if(request.method === "POST")
+				{
+					try{
+						s = await stub.summarize();
+					}catch(e){
+						console.error(e);
+						return new Response(null,{status: 500});
+					}
+					if(s === null)
+						return Response.json("No messages to summarize",{status: 409});
+					return Response.json({s},{status: 201});
+				}
+				return new Response(null,{status: 405,headers:{ Allow: "POST" } });
+			}
 			
 			if(parts[3] === "ws" && request.method === "GET")
 			{
