@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Incident Room</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  main { max-width: 640px; margin: 0 auto; padding: 72px 20px 48px; }
+  h1 { font-size: 34px; line-height: 1.15; margin: 0 0 12px; letter-spacing: -.01em; }
+  .lead { font-size: 17px; color: var(--muted); margin: 0 0 28px; }
+  .cta { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .cta button { font-size: 16px; padding: 12px 22px; }
+  #error { color: var(--err); margin: 12px 0 0; min-height: 1.5em; }
+  ol { padding-left: 20px; margin: 40px 0 0; }
+  ol li { margin-bottom: 12px; }
+  ol li b { display: block; }
+  footer { margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Incident Room</h1>
+  <p class="lead">A shared room for when something breaks in production. Everyone writes what they see and do, the timeline keeps itself, and an AI writes the summary and the postmortem draft from it.</p>
+
+  <div class="cta">
+    <button class="primary" id="create">Open a new room</button>
+    <span class="muted">Then share the link with your team.</span>
+  </div>
+  <p id="error" role="alert"></p>
+
+  <ol>
+    <li><b>Open a room and share the link.</b><span class="muted">Each room is private to whoever has the link.</span></li>
+    <li><b>Write what you see, as it happens.</b><span class="muted">Every message is stored with its time, so the timeline builds itself.</span></li>
+    <li><b>Ask for a summary or a postmortem.</b><span class="muted">Someone joining late gets the state of the incident in a few lines; when it's over, you get a blameless postmortem draft to review.</span></li>
+  </ol>
+
+  <footer>
+    Built on Cloudflare Workers, Durable Objects (one per room, with WebSockets) and Workers AI.
+    · <a href="https://github.com/Redgtxt/sala-incidentes">Source on GitHub</a>
+  </footer>
+</main>
+<script>
+  const button = document.getElementById("create");
+  const error = document.getElementById("error");
+
+  button.onclick = async () => {
+    button.disabled = true;
+    error.textContent = "";
+    try {
+      const res = await fetch("/rooms", { method: "POST" });
+      if (!res.ok) throw new Error(`the server answered ${res.status}`);
+      const { url } = await res.json();
+      location.href = url;
+    } catch (e) {
+      error.textContent = `Could not create a room: ${e.message}. Try again.`;
+      button.disabled = false;
+    }
+  };
+</script>
+</body>
+</html>

@@ -1,0 +1,76 @@
+/* Shared styles for the landing page (index.html) and the room page (room.html). */
+:root {
+  --bg: #f7f6f3;
+  --surface: #ffffff;
+  --surface-2: #f0efeb;
+  --text: #1c1b19;
+  --muted: #6b6963;
+  --line: #e3e1db;
+  --accent: #f38020;
+  --accent-text: #ffffff;
+  --accent-soft: #fdf0e4;
+  --bot: #eef3fb;
+  --bot-line: #c9d8ef;
+  --ok: #2e7d32;
+  --warn: #b26a00;
+  --err: #c62828;
+  --radius: 10px;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413;
+    --surface: #1d1d1b;
+    --surface-2: #262624;
+    --text: #ecebe8;
+    --muted: #9b9993;
+    --line: #34332f;
+    --accent-soft: #3a2614;
+    --bot: #1b2433;
+    --bot-line: #2d3d57;
+    --ok: #66bb6a;
+    --warn: #ffb74d;
+    --err: #ef5350;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+a { color: inherit; }
+code { font-family: var(--mono); font-size: .92em; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+
+button {
+  font: 600 14px system-ui, sans-serif;
+  padding: 9px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+
+input, textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 12px;
+  width: 100%;
+}
+
+.muted { color: var(--muted); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot.on { background: var(--ok); }
+.dot.wait { background: var(--warn); }
+.dot.off { background: var(--err); }

@@ -34,9 +34,12 @@
   `SELECT … WHERE author NOT IN (SUMMARY_AUTHOR, POSTMORTEM_AUTHOR)`: os bots não leem os bots. `eValidMessage` rejeita os dois authors.
   `POSTMORTEM_PROMPT`: *blameless*, rascunho para a equipa rever, Summary sem causa, `Hypothesis:` + `Evidence:` (quem disse o quê), ações com `owner` só se alguém o disse (senão `Unassigned`). Painel de testes: botão "Pedir postmortem". Teoria: 6.11, 6.12 (`NOT IN`, *lookup table*, `in` vs `Object.hasOwn`).
   Nota: a tabela `REPORTS`, a rota genérica e a correção final do prompt foram escritas pelo Claude (exceção pedida).
-- 👉 **Próxima sessão — commit + candidatura + Passo 7**
-  (1) **Commit + push** do Passo 6 · (2) **candidatar** (checklist "CV e candidatura" no plano) · (3) Passo 7: página de chat a sério (comandos `/resumo` e `/postmortem` → POST; botão desativado enquanto espera; reconexão com backoff; horas com `toLocaleTimeString()`), README com diagrama, deploy final, teste com alguém de fora.
-  Pendentes: o corpo `{ s: … }` vs a mensagem direta (decidir antes do Passo 7) · nome da rota: `summarize` (verbo) vs `summary` · o nome `summarize()` já não descreve a função genérica · experiência `let data: unknown` + `boolean` vs `dados is Dados` · `request.json<Dados>()` diz a verdade antes de validar? · o texto dos bots pode passar os 500 de `MAX_CONTENT` (ok?) · perguntas por responder: porque é que o resumo chega por HTTP **e** por WebSocket? · se alguém escrever "a culpa foi do João", o que deve sair no postmortem?
+- 🔧 **Passo 7 — página de chat, README, deploy final** (2026-12-08, **feito pelo Claude a pedido**; testado em local, falta deploy).
+  `wrangler.jsonc`: `"assets": { …, "binding": "ASSETS" }` + `npx wrangler types`. Worker: `GET /rooms/<id>` (3 partes) → valida o id (404 se inválido) → `env.ASSETS.fetch(new URL("/room", url))` serve `public/room.html` com o link limpo.
+  `public/index.html` (página inicial: "Open a new room" → `POST /rooms` → abre o `url`) · `public/room.html` (chat: nome guardado no `localStorage`; histórico + `newMessage`; horas locais com `toLocaleTimeString()`; `/summary`, `/resumo`, `/postmortem` e botões → POST, desativados enquanto a IA responde; 409 → aviso "nada para resumir"; reconexão com *backoff* 1s→2s→4s… até 15s + aleatório; volta logo quando a aba fica visível ou a rede volta) · `public/style.css` partilhado · `README.md` em inglês com diagrama Mermaid, decisões e API.
+  Testado em local: rotas e páginas (200/404), duas ligações veem as mesmas mensagens, reconexão recebe o histórico completo, resumo chega também pelo WebSocket. **Não testado no browser** (a extensão do Chrome não estava ligada).
+- 👉 **Próximo:** (1) abrir http://localhost:8787 no browser e experimentar (duas janelas, `/summary`, desligar o wrangler e voltar a ligar para ver a reconexão) · (2) `npx wrangler deploy` · (3) teste com alguém de fora → ✅ Passo 7 no plano · (4) commit + push · (5) **candidatura** (checklist "CV e candidatura" no plano).
+  Pendentes: o corpo `{ s: … }` vs a mensagem direta · nome da rota `summarize` (verbo) vs `summary` · o nome `summarize()` já não descreve a função genérica · `let data: unknown` + `boolean` vs `dados is Dados` · `request.json<Dados>()` diz a verdade antes de validar? · o texto dos bots pode passar os 500 de `MAX_CONTENT` · perguntas por responder: porque é que o resumo chega por HTTP **e** por WebSocket? · se alguém escrever "a culpa foi do João", o que deve sair no postmortem?
 
 ## Índice
 
@@ -1135,6 +1138,14 @@ if (Object.hasOwn(PRECOS, tamanho)) preco = PRECOS[tamanho as keyof typeof PRECO
 ```
 Os dados ficam num sítio e a lógica noutro: um tamanho novo = uma linha na tabela. No projeto: `REPORTS = { summarize: {...}, postmortem: {...} }` e uma só rota serve as duas.
 **Armadilha:** `"toString" in PRECOS` dá `true` — o `in` também vê o que o objeto **herda** (`toString`, `constructor`…). Para "é uma chave que eu escrevi?" usa `Object.hasOwn`. O `as keyof typeof` só é seguro **depois** desta verificação.
+
+### Reconexão com *backoff* exponencial
+Quando a ligação cai, não tentes de novo em ciclo apertado: espera 1 s, depois 2, 4, 8… até um teto (15 s), e soma um pouco de aleatório (*jitter*).
+Analogia: ligares para alguém que não atende — não marcas 100 vezes por segundo; esperas cada vez mais. O aleatório evita que mil abas, que caíram todas ao mesmo tempo, voltem todas no mesmo instante e derrubem o servidor outra vez.
+Ao voltar, o servidor manda o `history` completo: a página **substitui** a lista em vez de juntar, e assim não perde nada do que aconteceu enquanto estava desligada.
+
+### Worker + Static Assets: quem responde primeiro?
+Se o caminho corresponde a um ficheiro em `public/` (`/`, `/style.css`, `/testes`), os assets respondem e o Worker **nem corre**. Só o que não é ficheiro chega ao teu `fetch`. Para servir um ficheiro num caminho "bonito" (`/rooms/<id>`), dá nome ao binding (`"binding": "ASSETS"`) e chama `env.ASSETS.fetch(...)` a partir do Worker.
 
 ### Constantes
 Uma constante só protege se for o **único** sítio onde o valor está escrito. `BOT = "x"` e depois `=== "x"` à mão = duas fontes de verdade.

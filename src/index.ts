@@ -220,6 +220,21 @@ export default {
 
 		//["", "rooms", "abc123", "messages"]
 		const parts = url.pathname.split("/");
+
+		// Opening the room link in a browser: GET /rooms/<id> -> the chat page (public/room.html).
+		// The page reads the id from the URL; an invalid id gets 404 so a typo never shows an empty room.
+		if(parts[1] === "rooms" && parts.length === 3 && request.method === "GET")
+		{
+			try
+			{
+				env.ROOMS.idFromString(parts[2]);
+			}
+			catch
+			{
+				return new Response("Room not found", {status: 404});
+			}
+			return env.ASSETS.fetch(new URL("/room", url));
+		}
 		if(parts[1] === "rooms" && parts.length === 4)
 		{
 			let id;

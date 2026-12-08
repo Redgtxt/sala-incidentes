@@ -32,7 +32,7 @@
 	"upload_source_maps": true,
 	// Ficheiros estáticos (painel de testes em public/testes.html).
 	// Se o caminho do pedido corresponder a um ficheiro aqui, é servido sem passar pelo Worker.
-	"assets": { "directory": "./public/" }
+	"assets": { "directory": "./public/", "binding": "ASSETS" }
 	/**
 	 * Smart Placement
 	 * https://developers.cloudflare.com/workers/configuration/smart-placement/#smart-placement
