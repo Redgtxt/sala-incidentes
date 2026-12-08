@@ -29,9 +29,14 @@
   `Room.summarize()`: `SELECT … WHERE author != BOT_AUTHOR` → transcrição `[HH:MM UTC] author: content` → `env.AI.run(mistral-small-3.1)` → grava como `🤖 summary` → broadcast `newMessage`. Prompt: horas em UTC com etiqueta, o mesmo formato `[HH:MM UTC]` na transcrição e na Timeline, "Unknown" quando falta informação. Teoria: 6.11, 6.12.
   Painel de testes: secção "5 · Resumo" (incidente de exemplo + casos 409/405/400/400).
   Resultado em produção: todos os factos vinham das mensagens; omitiu a dúvida em aberto do rui ("Open questions: Unknown") — omitir ≠ inventar, aceitável.
-- 👉 **Próxima sessão — candidatura + Passo 6 (`/postmortem`)**
-  (1) **Commit** das mudanças de hoje (rota, prompt UTC, painel de testes) e push · (2) **candidatar** (checklist em "CV e candidatura" no plano) · (3) Passo 6: copiar o padrão do `summarize` — prompt novo (cronologia, causa provável, ações), rota ao lado da `/summarize`.
-  Pendentes: o corpo `{ s: … }` vs a mensagem direta (decidir antes do Passo 7) · nome da rota: `summarize` (verbo) vs `summary` · experiência `let data: unknown` + `boolean` vs `dados is Dados` · `request.json<Dados>()` diz a verdade antes de validar? · o resumo pode passar os 500 de `MAX_CONTENT` (só se aplica a humanos — ok?) · pergunta por responder: porque é que o resumo chega por HTTP **e** por WebSocket, e quem recebe cada um?
+- ✅ **Passo 6 — `/postmortem`** (fechado a 2026-12-08; testado em local e em produção).
+  Tabela `REPORTS = { summarize: {prompt, author, maxTokens}, postmortem: {...} }` + **uma só rota** `POST /rooms/<id>/<relatório>` com `Object.hasOwn(REPORTS, parts[3])` (405 / 500 / 409 / 201 iguais para os dois). `summarize(prompt, author, maxTokens)` é agora genérico; `max_tokens` 512 (resumo) / 1024 (postmortem).
+  `SELECT … WHERE author NOT IN (SUMMARY_AUTHOR, POSTMORTEM_AUTHOR)`: os bots não leem os bots. `eValidMessage` rejeita os dois authors.
+  `POSTMORTEM_PROMPT`: *blameless*, rascunho para a equipa rever, Summary sem causa, `Hypothesis:` + `Evidence:` (quem disse o quê), ações com `owner` só se alguém o disse (senão `Unassigned`). Painel de testes: botão "Pedir postmortem". Teoria: 6.11, 6.12 (`NOT IN`, *lookup table*, `in` vs `Object.hasOwn`).
+  Nota: a tabela `REPORTS`, a rota genérica e a correção final do prompt foram escritas pelo Claude (exceção pedida).
+- 👉 **Próxima sessão — commit + candidatura + Passo 7**
+  (1) **Commit + push** do Passo 6 · (2) **candidatar** (checklist "CV e candidatura" no plano) · (3) Passo 7: página de chat a sério (comandos `/resumo` e `/postmortem` → POST; botão desativado enquanto espera; reconexão com backoff; horas com `toLocaleTimeString()`), README com diagrama, deploy final, teste com alguém de fora.
+  Pendentes: o corpo `{ s: … }` vs a mensagem direta (decidir antes do Passo 7) · nome da rota: `summarize` (verbo) vs `summary` · o nome `summarize()` já não descreve a função genérica · experiência `let data: unknown` + `boolean` vs `dados is Dados` · `request.json<Dados>()` diz a verdade antes de validar? · o texto dos bots pode passar os 500 de `MAX_CONTENT` (ok?) · perguntas por responder: porque é que o resumo chega por HTTP **e** por WebSocket? · se alguém escrever "a culpa foi do João", o que deve sair no postmortem?
 
 ## Índice
 
@@ -1068,6 +1073,9 @@ E diz-lhe **o que é** cada hora ("the time it was posted"): se alguém escreve 
 ### Armadilhas
 - O `tsc` aceita `role: "security"` e modelo `""`: os tipos são genéricos. Só um pedido real mostra o erro.
 - Datas: converte `created_at` para `[HH:MM]` antes de enviar; o modelo não converte milissegundos de cabeça (e inventa). `new Date(ms).toISOString().slice(11, 16)` → `"12:35"` (UTC).
+- `max_tokens` limita o tamanho da **resposta**; por omissão é pequeno (256 em muitos modelos). Um texto longo é cortado **a meio e sem erro**. Vai no objeto de opções, ao lado de `messages`.
+- Deduzir ≠ inventar: para uma "causa provável", obriga o modelo a escrever `Hypothesis:` e a mostrar a `Evidence:` (quem disse o quê), e dá-lhe a saída "Unknown". Quem revê confirma em segundos.
+- Os textos dos bots **não** entram na transcrição de outro bot (resumo de um resumo = telefone estragado: um erro repetido parece confirmado).
 - Esperar pela IA (`await`) não gasta tempo de **CPU** — o limite dos Workers é de CPU, não de relógio.
 - Na página: desativa o botão enquanto resume, senão 5 cliques = 5× a quota.
 
@@ -1113,6 +1121,20 @@ Trata o caso especial no topo e sai. Uma função `async` sem `return` devolve `
 | 502 | um serviço de que dependo respondeu mal |
 | 503 | agora não dá, tenta mais tarde |
 **4xx** = o cliente pode corrigir · **5xx** = o problema é do servidor.
+
+### `NOT IN` — "não é nenhum destes"
+```sql
+SELECT titulo FROM livros WHERE autor NOT IN (?, ?) ORDER BY ano
+```
+O `NOT IN` é um **filtro**: vai no `WHERE`, com o nome da coluna antes. Um `?` por valor, separados por vírgula, e o `exec` recebe exatamente esse número de valores. O `tsc` não lê SQL (para ele é só uma string): um erro aqui só aparece quando o pedido chega ao servidor.
+
+### Tabela de configuração (*lookup table*) em vez de um `if` por caso
+```ts
+const PRECOS = { pequena: 8, media: 10, grande: 13 };
+if (Object.hasOwn(PRECOS, tamanho)) preco = PRECOS[tamanho as keyof typeof PRECOS];
+```
+Os dados ficam num sítio e a lógica noutro: um tamanho novo = uma linha na tabela. No projeto: `REPORTS = { summarize: {...}, postmortem: {...} }` e uma só rota serve as duas.
+**Armadilha:** `"toString" in PRECOS` dá `true` — o `in` também vê o que o objeto **herda** (`toString`, `constructor`…). Para "é uma chave que eu escrevi?" usa `Object.hasOwn`. O `as keyof typeof` só é seguro **depois** desta verificação.
 
 ### Constantes
 Uma constante só protege se for o **único** sítio onde o valor está escrito. `BOT = "x"` e depois `=== "x"` à mão = duas fontes de verdade.
@@ -1463,4 +1485,10 @@ Uma constante só protege se for o **único** sítio onde o valor está escrito.
 
 - **Testei logo a seguir ao deploy e produção dava 404 na rota nova. (2026-12-08)**
   O deploy demora alguns segundos a chegar a todo o lado. Uns segundos depois, o mesmo teste passou. Antes de concluir "o deploy falhou", espera um pouco e repete.
+
+- **O resumo e o postmortem leem-se um ao outro? (2026-12-08)**
+  Não. Os factos têm de vir das pessoas; um bot a ler outro bot repete os erros como se fossem confirmados. `WHERE author NOT IN (SUMMARY_AUTHOR, POSTMORTEM_AUTHOR)`.
+
+- **A "causa provável" não contradiz o "nunca inventes causas"? (2026-12-08)**
+  Sim, se for apresentada como facto. Por isso vai marcada como `Hypothesis:` com `Evidence:`, e o postmortem é um **rascunho** que a equipa revê. A revisão humana é a última rede, não a única.
 
