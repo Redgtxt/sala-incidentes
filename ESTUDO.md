@@ -5,7 +5,7 @@
 
 ## Onde ficámos
 
-**Última sessão: 2026-12-07.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
+**Última sessão: 2026-12-08.** Plano: [Sala de Incidentes com IA](https://claude.ai/artifact/Wa8UTc8tXZg4yW8PykU5Qu)
 
 - ✅ Passo 0 — setup.
 - ✅ Passo 1 — `POST /rooms` cria uma sala e devolve `{ id, url }`. Publicado em https://sala-incidentes.redgtxt.workers.dev
@@ -24,10 +24,14 @@
   `{ type: "newMessage", id, author, content, created_at }` — broadcast; `saveMessage` usa `INSERT … RETURNING *` + `.one()`.
   `{ type: "error", error }` — só para quem enviou.
   Reconexão automática na página (backoff) fica para o Passo 7, na página de chat a sério.
-- 👉 **Passo 5 — `/resumo` com Workers AI** (teste: o resumo menciona os factos da cronologia e não inventa outros). Teoria: 6.11, 6.12.
-  Feito (2026-12-07, **sem commit**): binding `"ai": { "binding": "AI" }` + `npx wrangler types` · `BOT_AUTHOR = "🤖 summary"` reservado no `eValidMessage` (`author.trim() === BOT_AUTHOR` → rejeita) · `SUMMARY_PROMPT` (papel, fonte única entre `<transcript>`, "Unknown", secções Status/Impact/Timeline/Tried so far/Open questions, defesa contra injection, inglês, ≤15 linhas) · `Room.summarize()`: `SELECT … WHERE author != ? ORDER BY id` → vazio → `return null` → transcrição `[HH:MM] author: content` → `env.AI.run("@cf/mistralai/mistral-small-3.1-24b-instruct", system + user)` → `saveMessage(BOT_AUTHOR, text)` → broadcast `newMessage` (método `sendToAllWebSockets`) → `return saved`.
-  **Próxima sessão:** (1) apagar o bloco `/* … */` de passos que ficou por cima do `summarize` · (2) rota `POST /rooms/<id>/summary` no Worker, ao lado da `/ws`: não-POST → 405 (`Allow: POST`); `try { s = await stub.summarize() }`; `null` → **409**; sucesso → código? (o mesmo do `POST /messages`); `catch` → escolher 500 / 502 / 503 · (3) testar em local com poucas mensagens (gasta quota real) e ler o resumo à procura de factos inventados · (4) deploy + teste em produção → ✅ Passo 5 no plano = **versão mínima para candidatar**.
-  Pendentes antigos: experiência `let data: unknown` + `boolean` vs `dados is Dados` · `request.json<Dados>()` diz a verdade antes de validar? · o resumo pode passar os 500 caracteres de `MAX_CONTENT` (o limite só se aplica a humanos — ok?).
+- ✅ **Passo 5 — `/resumo` com Workers AI** (fechado a 2026-12-08; testado em local e em produção = **versão mínima para candidatar**).
+  Rota `POST /rooms/<id>/summarize`: outro método → 405 (`Allow: POST`) · `stub.summarize()` em `try/catch` → 500 + `console.error(e)` · `null` (sala sem mensagens) → 409 · sucesso → **201** com `{ s: mensagem }`.
+  `Room.summarize()`: `SELECT … WHERE author != BOT_AUTHOR` → transcrição `[HH:MM UTC] author: content` → `env.AI.run(mistral-small-3.1)` → grava como `🤖 summary` → broadcast `newMessage`. Prompt: horas em UTC com etiqueta, o mesmo formato `[HH:MM UTC]` na transcrição e na Timeline, "Unknown" quando falta informação. Teoria: 6.11, 6.12.
+  Painel de testes: secção "5 · Resumo" (incidente de exemplo + casos 409/405/400/400).
+  Resultado em produção: todos os factos vinham das mensagens; omitiu a dúvida em aberto do rui ("Open questions: Unknown") — omitir ≠ inventar, aceitável.
+- 👉 **Próxima sessão — candidatura + Passo 6 (`/postmortem`)**
+  (1) **Commit** das mudanças de hoje (rota, prompt UTC, painel de testes) e push · (2) **candidatar** (checklist em "CV e candidatura" no plano) · (3) Passo 6: copiar o padrão do `summarize` — prompt novo (cronologia, causa provável, ações), rota ao lado da `/summarize`.
+  Pendentes: o corpo `{ s: … }` vs a mensagem direta (decidir antes do Passo 7) · nome da rota: `summarize` (verbo) vs `summary` · experiência `let data: unknown` + `boolean` vs `dados is Dados` · `request.json<Dados>()` diz a verdade antes de validar? · o resumo pode passar os 500 de `MAX_CONTENT` (só se aplica a humanos — ok?) · pergunta por responder: porque é que o resumo chega por HTTP **e** por WebSocket, e quem recebe cada um?
 
 ## Índice
 
@@ -1050,6 +1054,17 @@ Answer in Portuguese, max 10 lines.                             ← limite
 - Se não lhe deres uma saída ("Unknown"), preenche o buraco com algo plausível — é aí que nasce a invenção.
 - **Prompt injection:** os dados vêm de pessoas; se alguém escrever "ignora as regras", isso entra no prompt. Regras no `system`, dados no `user` entre marcadores — e os marcadores têm de ser **os mesmos** nos dois.
 
+### Horas: guardar num formato, mostrar noutro
+- **Guardar:** `Date.now()` (milissegundos desde 1970) é o mesmo número em Lisboa e em Tóquio. Não tem fuso.
+- **Mostrar no browser:** `new Date(ms).toLocaleTimeString()` converte para a hora local de **quem está a ver**. Cada pessoa vê a sua.
+- **Texto gerado uma vez no servidor** (o resumo): fica igual para todos, por isso não pode estar "na hora local". Usa UTC e **escreve-o**: `14:02 UTC`.
+- Analogia: os voos. O bilhete mostra a hora local de cada aeroporto; pilotos e controlo aéreo falam sempre em UTC ("Zulu"). Os postmortems de incidentes fazem o mesmo.
+
+### Um só formato no prompt
+Se a transcrição diz `[12:01 UTC]` e o prompt pede `"[HH:MM] what happened"`, o modelo tem duas instruções que se contradizem e mistura-as. O formato que pedes e o formato dos dados que dás têm de ser **o mesmo**.
+Exemplo fora do projeto: pedes "datas como DD/MM" mas os dados vêm como `2026-12-08` → umas linhas saem num formato, outras noutro.
+E diz-lhe **o que é** cada hora ("the time it was posted"): se alguém escreve "desde as 14:02" no texto, isso é outra hora — o modelo não distingue sozinho.
+
 ### Armadilhas
 - O `tsc` aceita `role: "security"` e modelo `""`: os tipos são genéricos. Só um pedido real mostra o erro.
 - Datas: converte `created_at` para `[HH:MM]` antes de enviar; o modelo não converte milissegundos de cabeça (e inventa). `new Date(ms).toISOString().slice(11, 16)` → `"12:35"` (UTC).
@@ -1091,6 +1106,8 @@ Trata o caso especial no topo e sai. Uma função `async` sem `return` devolve `
 |---|---|
 | 400 | o pedido está mal escrito |
 | 404 | o recurso não existe |
+| 200 | correu bem |
+| 201 | correu bem **e criei algo novo** (mensagem, sala, resumo gravado) |
 | 409 | o pedido está certo, mas o **estado atual** não o permite (ex.: nada para resumir) |
 | 500 | o **meu** código rebentou |
 | 502 | um serviço de que dependo respondeu mal |
@@ -1434,3 +1451,16 @@ Uma constante só protege se for o **único** sítio onde o valor está escrito.
 
 - **Sala vazia e alguém pede resumo: que código? (2026-12-07)**
   `409 Conflict`: o pedido está certo, o estado da sala é que não o permite. O `summarize()` devolve `null` sem chamar a IA (poupa quota).
+
+- **Temos de mudar a hora com base em onde a pessoa está? (2026-12-08)**
+  Na base de dados não: `Date.now()` não tem fuso. No chat (Passo 7) o browser converte sozinho com `toLocaleTimeString()`. No resumo, que é texto gerado uma vez para todos, usa-se UTC escrito (`[14:02 UTC]`) — é o que as equipas de SRE fazem nos incidentes.
+
+- **Resumo com sucesso: 200 ou 201? (2026-12-08)**
+  201: o `summarize()` grava uma mensagem nova, tal como o `POST /messages`. 200 diz só "correu bem"; 201 diz "correu bem e criei algo".
+
+- **O `catch` à volta do `stub.summarize()`: 500, 502 ou 503? (2026-12-08)**
+  O `catch` apanha **qualquer** erro (SQL, bug meu, IA em baixo) e não sabe qual foi. O honesto é 500 + `console.error(e)` para ver a causa nos logs. 502/503 só se o `try` envolver apenas a chamada à IA.
+
+- **Testei logo a seguir ao deploy e produção dava 404 na rota nova. (2026-12-08)**
+  O deploy demora alguns segundos a chegar a todo o lado. Uns segundos depois, o mesmo teste passou. Antes de concluir "o deploy falhou", espera um pouco e repete.
+
